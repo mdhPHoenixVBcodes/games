@@ -11,9 +11,11 @@ import discovery
 import time
 
 # --- Configuration & Specs ---
-SCREEN_WIDTH = 800
-SCREEN_HEIGHT = 600
 TILE_SIZE = 32
+SCREEN_WIDTH = 20 * TILE_SIZE
+SCREEN_HEIGHT = 15 * TILE_SIZE
+INVENTORY_CANVAS_WIDTH = 800
+INVENTORY_CANVAS_HEIGHT = 600
 WORLD_WIDTH = 1024
 CHUNK_SIZE = 16
 WORLD_PIXELS = WORLD_WIDTH * TILE_SIZE
@@ -73,12 +75,39 @@ BASE_DIR = Path(__file__).resolve().parent
 WORLDS_DIR = BASE_DIR / "worlds"
 WORLDS_DIR.mkdir(exist_ok=True)
 
-def play_loading_screens(screen):
+def present_screen(screen, display_surface):
+    pygame.transform.scale(screen, display_surface.get_size(), display_surface)
+    pygame.display.flip()
+
+def logical_mouse_pos(display_surface):
+    mouse_x, mouse_y = pygame.mouse.get_pos()
+    return (
+        mouse_x * SCREEN_WIDTH // display_surface.get_width(),
+        mouse_y * SCREEN_HEIGHT // display_surface.get_height(),
+    )
+
+def inventory_canvas_layout():
+    scale = min(
+        SCREEN_WIDTH / INVENTORY_CANVAS_WIDTH,
+        SCREEN_HEIGHT / INVENTORY_CANVAS_HEIGHT,
+    )
+    width = round(INVENTORY_CANVAS_WIDTH * scale)
+    height = round(INVENTORY_CANVAS_HEIGHT * scale)
+    offset_x = (SCREEN_WIDTH - width) // 2
+    offset_y = (SCREEN_HEIGHT - height) // 2
+    return scale, (width, height), (offset_x, offset_y)
+
+def inventory_canvas_mouse_pos(display_surface):
+    mouse_x, mouse_y = logical_mouse_pos(display_surface)
+    scale, _, (offset_x, offset_y) = inventory_canvas_layout()
+    return int((mouse_x - offset_x) / scale), int((mouse_y - offset_y) / scale)
+
+def play_loading_screens(screen, display_surface):
     fade_duration = 0.65
     image_duration = 3.0
     clock = pygame.time.Clock()
     screen.fill((0, 0, 0))
-    pygame.display.flip()
+    present_screen(screen, display_surface)
 
     for image_path in (BASE_DIR.parent.parent / "loading1pygame.png", BASE_DIR.parent.parent / "loading2.png"):
         image = pygame.image.load(str(image_path))
@@ -104,7 +133,7 @@ def play_loading_screens(screen):
                 fade.fill((0, 0, 0))
                 fade.set_alpha(opacity)
                 screen.blit(fade, (0, 0))
-            pygame.display.flip()
+            present_screen(screen, display_surface)
             elapsed += clock.tick(60) / 1000
 
     return True
@@ -4397,7 +4426,9 @@ def _handle_recipe_book_click(player, mx, my):
 
 def _draw_recipe_book(screen, font, small_font, page):
     panel = RECIPE_BOOK_PANEL_RECT
-    overlay = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
+    overlay = pygame.Surface(
+        (INVENTORY_CANVAS_WIDTH, INVENTORY_CANVAS_HEIGHT), pygame.SRCALPHA
+    )
     overlay.fill((0, 0, 0, 150))
     screen.blit(overlay, (0, 0))
     pygame.draw.rect(screen, (205, 190, 150), panel)
@@ -4435,7 +4466,7 @@ def _draw_recipe_book(screen, font, small_font, page):
 
 
 def handle_inventory_click(player, mx, my, button, world=None):
-    inv_x, inv_y = SCREEN_WIDTH // 2 - 200, 360
+    inv_x, inv_y = INVENTORY_CANVAS_WIDTH // 2 - 200, 360
     clicked_slot = None
     slot_list = None
     slot_idx = -1
@@ -5130,7 +5161,7 @@ def _move_inventory_stack_to_furnace(player, inv_idx, f_data):
     return False
 
 def _get_hovered_inventory_slot(mx, my, player):
-    inv_x, inv_y = SCREEN_WIDTH // 2 - 200, 360
+    inv_x, inv_y = INVENTORY_CANVAS_WIDTH // 2 - 200, 360
     for i in range(36):
         if i < 9:
             sx, sy = inv_x + i * 44, inv_y + 150
@@ -5300,12 +5331,18 @@ def main():
                 save_filename = alt_filename
     
     pygame.init()
-    screen = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT))
+    display_surface = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
+    global SCREEN_HEIGHT
+    SCREEN_HEIGHT = max(
+        TILE_SIZE,
+        round(SCREEN_WIDTH * display_surface.get_height() / display_surface.get_width()),
+    )
+    screen = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT))
     clock = pygame.time.Clock()
     font = pygame.font.SysFont(None, 24)
     recipe_font = pygame.font.SysFont(None, 18)
 
-    if not play_loading_screens(screen):
+    if not play_loading_screens(screen, display_surface):
         pygame.quit()
         return
 
@@ -5337,7 +5374,12 @@ def main():
             print("Failed to start server. Switching to singleplayer.")
             mode = "single"
     elif mode == "join":
-        host_ip = discovery.DiscoveryListener.find_host(world_name, screen=screen, font=font)
+        host_ip = discovery.DiscoveryListener.find_host(
+            world_name,
+            screen=screen,
+            font=font,
+            present=lambda: present_screen(screen, display_surface),
+        )
         if host_ip:
             net = mc_network.GameClient()
             if net.connect(host_ip):
@@ -5363,14 +5405,14 @@ def main():
                 screen.fill((50, 0, 0))
                 txt = font.render(f"Failed to connect to {host_ip}", True, (255, 255, 255))
                 screen.blit(txt, (SCREEN_WIDTH//2 - txt.get_width()//2, SCREEN_HEIGHT//2))
-                pygame.display.flip()
+                present_screen(screen, display_surface)
                 time.sleep(3)
                 return
         else:
             screen.fill((50, 0, 0))
             txt = font.render(f"World '{world_name}' not found on LAN.", True, (255, 255, 255))
             screen.blit(txt, (SCREEN_WIDTH//2 - txt.get_width()//2, SCREEN_HEIGHT//2))
-            pygame.display.flip()
+            present_screen(screen, display_surface)
             time.sleep(3)
             return
     else:
@@ -5438,7 +5480,7 @@ def main():
             screen.fill((15, 15, 30))
             txt = font.render(f"Downloading World '{world_name}'...", True, (255, 255, 255))
             screen.blit(txt, (SCREEN_WIDTH//2 - txt.get_width()//2, SCREEN_HEIGHT//2))
-            pygame.display.flip()
+            present_screen(screen, display_surface)
             # Process network messages while showing loading
             if net:
                 while net.messages:
@@ -5583,7 +5625,7 @@ def main():
             if event.type == pygame.KEYDOWN:
                 if event.key == pygame.K_f:
                     if player.show_inventory and (player.active_furnace_pos or player.active_chest_pos or player.show_3x3):
-                        mx, my = pygame.mouse.get_pos()
+                        mx, my = inventory_canvas_mouse_pos(display_surface)
                         hovered_idx = _get_hovered_inventory_slot(mx, my, player)
                         if hovered_idx is not None:
                             moved = False
@@ -5680,7 +5722,7 @@ def main():
             
             if player.show_inventory:
                 if event.type == pygame.MOUSEBUTTONDOWN:
-                    mx, my = pygame.mouse.get_pos()
+                    mx, my = inventory_canvas_mouse_pos(display_surface)
                     if player.recipe_book_open:
                         _handle_recipe_book_click(player, mx, my)
                     elif event.button == 1 and RECIPE_BOOK_BUTTON_RECT.collidepoint(mx, my):
@@ -5709,7 +5751,7 @@ def main():
         else:
             px, py = player.rect.centerx // TILE_SIZE, player.rect.centery // TILE_SIZE
             m_btns = pygame.mouse.get_pressed()
-            mouse_x, mouse_y = pygame.mouse.get_pos()
+            mouse_x, mouse_y = logical_mouse_pos(display_surface)
             mouse_tile_x = int((scroll_x + mouse_x) // TILE_SIZE) % WORLD_WIDTH
             mouse_tile_y = int((scroll_y + mouse_y) // TILE_SIZE)
             player_tile_x = px % WORLD_WIDTH
@@ -5919,7 +5961,7 @@ def main():
 
             # Ender Pearl: throw toward the mouse cursor and teleport on landing.
             if not action_taken and slot and slot["type"] == ENDER_PEARL:
-                mx, my = pygame.mouse.get_pos()
+                mx, my = logical_mouse_pos(display_surface)
                 target_x = (scroll_x + mx) % WORLD_PIXELS
                 target_y = max(0, min(WORLD_HEIGHT * TILE_SIZE - 1, int(scroll_y + my)))
                 world.projectiles.append(ThrownPearl(player.rect.centerx, player.rect.centery, target_x, target_y))
@@ -5929,7 +5971,7 @@ def main():
                 player.last_action_time = now
                 action_taken = True
             elif not action_taken and slot and slot["type"] == ROCKET_LAUNCHER:
-                mx, my = pygame.mouse.get_pos()
+                mx, my = logical_mouse_pos(display_surface)
                 target_x = (scroll_x + mx) % WORLD_PIXELS
                 target_y = max(0, min(WORLD_HEIGHT * TILE_SIZE - 1, int(scroll_y + my)))
                 world.rocket_projectiles.append(
@@ -5937,7 +5979,7 @@ def main():
                 )
                 action_taken = True
             elif not action_taken and slot and slot["type"] == EGG:
-                mx, my = pygame.mouse.get_pos()
+                mx, my = logical_mouse_pos(display_surface)
                 target_x = (scroll_x + mx) % WORLD_PIXELS
                 target_y = max(0, min(WORLD_HEIGHT * TILE_SIZE - 1, int(scroll_y + my)))
                 world.egg_projectiles.append(EggShot(player.rect.centerx, player.rect.centery, target_x, target_y))
@@ -5947,7 +5989,7 @@ def main():
                 player.last_action_time = now
                 action_taken = True
             elif not action_taken and slot and slot["type"] == BOW:
-                mx, my = pygame.mouse.get_pos()
+                mx, my = logical_mouse_pos(display_surface)
                 target_x = (scroll_x + mx) % WORLD_PIXELS
                 target_y = max(0, min(WORLD_HEIGHT * TILE_SIZE - 1, int(scroll_y + my)))
                 if slot.get("durability", 0) > 0:
@@ -5960,7 +6002,7 @@ def main():
                     player.last_action_time = now
                     action_taken = True
             elif not action_taken and slot and slot["type"] == FISHING_ROD:
-                mx, my = pygame.mouse.get_pos()
+                mx, my = logical_mouse_pos(display_surface)
                 target_x = (scroll_x + mx) % WORLD_PIXELS
                 target_y = max(0, min(WORLD_HEIGHT * TILE_SIZE - 1, int(scroll_y + my)))
                 if slot.get("durability", 0) > 0 and getattr(player, "fishing_hook", None) is None:
@@ -5974,7 +6016,7 @@ def main():
                     action_taken = True
 
             if not action_taken:
-                mx, my = pygame.mouse.get_pos()
+                mx, my = logical_mouse_pos(display_surface)
                 world_click_x = (scroll_x + mx) % WORLD_PIXELS
                 world_click_y = scroll_y + my
                 clicked_camel = None
@@ -6578,7 +6620,7 @@ def main():
             world.draw_cracks(screen, scroll_x, scroll_y, player.breaking_block, player.breaking_progress)
         
         # --- Mob Hover Highlighting ---
-        m_pos = pygame.mouse.get_pos()
+        m_pos = logical_mouse_pos(display_surface)
         for mob in world.mobs:
             dx = mob.rect.x - int(scroll_x)
             if dx < -200: dx += WORLD_PIXELS
@@ -6619,13 +6661,16 @@ def main():
 
         # --- UI Drawing ---
         if player.show_inventory:
-            # Darken Background
+            game_screen = screen
             overlay = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
             overlay.fill((0, 0, 0, 180))
-            screen.blit(overlay, (0, 0))
+            game_screen.blit(overlay, (0, 0))
+            screen = pygame.Surface(
+                (INVENTORY_CANVAS_WIDTH, INVENTORY_CANVAS_HEIGHT), pygame.SRCALPHA
+            )
             
             # Draw Inventory & Hotbar
-            inv_x, inv_y = SCREEN_WIDTH // 2 - 200, 360
+            inv_x, inv_y = INVENTORY_CANVAS_WIDTH // 2 - 200, 360
             pygame.draw.rect(screen, (105, 88, 58), RECIPE_BOOK_BUTTON_RECT)
             pygame.draw.rect(screen, (35, 30, 20), RECIPE_BOOK_BUTTON_RECT, 2)
             book_label = font.render("Recipe Book", True, (255, 245, 220))
@@ -6799,14 +6844,14 @@ def main():
 
             # Held Item
             if player.held_item:
-                mx, my = pygame.mouse.get_pos()
+                mx, my = inventory_canvas_mouse_pos(display_surface)
                 draw_block_icon(screen, player.held_item["type"], mx - 16, my - 16, 32, font)
                 if player.held_item["count"] > 1:
                     c_txt = font.render(str(player.held_item["count"]), True, COLOR_WHITE)
                     screen.blit(c_txt, (mx + 8, my + 6))
 
             # Hover Tooltips
-            mx, my = pygame.mouse.get_pos()
+            mx, my = inventory_canvas_mouse_pos(display_surface)
             hovered_item = None
             
             # Check Inventory/Hotbar
@@ -6849,6 +6894,10 @@ def main():
             if player.recipe_book_open:
                 _draw_recipe_book(screen, font, recipe_font, player.recipe_book_page)
 
+            _, inventory_size, inventory_offset = inventory_canvas_layout()
+            inventory_surface = pygame.transform.smoothscale(screen, inventory_size)
+            screen = game_screen
+            screen.blit(inventory_surface, inventory_offset)
         else: # Normal Game UI
             # --- Draw Hearts (HP) ---
             for i in range(10):
@@ -6957,7 +7006,7 @@ def main():
                         break
 
         draw_achievement_toast(screen, font, world)
-        pygame.display.flip()
+        present_screen(screen, display_surface)
         clock.tick(60)
     pygame.quit()
 

@@ -38,7 +38,7 @@ class DiscoveryBroadcaster:
 class DiscoveryListener:
     """Utility to find a host on the local network by world name."""
     @staticmethod
-    def find_host(target_name, timeout=5, screen=None, font=None):
+    def find_host(target_name, timeout=5, screen=None, font=None, present=None):
         import re
         if re.match(r"^[0-9]{1,3}(\.[0-9]{1,3}){3}$", target_name.strip()):
             return target_name.strip()
@@ -66,8 +66,17 @@ class DiscoveryListener:
             if screen and font:
                 screen.fill((15, 15, 30))
                 txt = font.render(f"Searching for World: {target_name}...", True, (255, 255, 255))
-                screen.blit(txt, (400 - txt.get_width()//2, 300))
-                pygame.display.flip()
+                screen.blit(
+                    txt,
+                    (
+                        screen.get_width() // 2 - txt.get_width() // 2,
+                        screen.get_height() // 2 - txt.get_height() // 2,
+                    ),
+                )
+                if present is not None:
+                    present()
+                else:
+                    pygame.display.flip()
 
             try:
                 data, addr = sock.recvfrom(1024)

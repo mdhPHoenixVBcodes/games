@@ -7,8 +7,9 @@ APP_DIR = Path(__file__).resolve().parent
 APP_ICON = Filename.fromOsSpecific(str(APP_DIR / 'Logo' / 'logo.ico'))
 loadPrcFileData('', f'icon-filename {APP_ICON}')
 
-app = Ursina(title='3D Adventure', icon=APP_ICON)
+app = Ursina(title='3D Adventure', icon=APP_ICON, borderless=True, fullscreen=False)
 window.title = '3D Adventure'
+window.fullscreen = True
 SAVE_FILE = Path(__file__).with_name('savegame.json')
 player_name = os.getenv('GAME_USERNAME', 'Player')
 

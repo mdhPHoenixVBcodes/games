@@ -1209,6 +1209,7 @@ class PauseHandler(Entity):
     def toggle_pause(self):
         application.paused = not application.paused
         self.pause_menu.enabled = application.paused
+        window.fullscreen = not application.paused
         mouse.locked = not application.paused
         mouse.visible = application.paused
 

@@ -31,6 +31,9 @@ window.fps_counter.enabled      = False
 window.entity_counter.enabled   = False
 window.collider_counter.enabled = False
 window.exit_button.visible      = True
+# Clear sticky WindowProperties origin/size so moving or resizing the window won't snap back
+window.clearOrigin()
+window.clearSize()
 
 # Camera optimization: Tight clip plane for maximum framerate & zero rendering waste
 camera.clip_plane_far  = 75.0
@@ -119,6 +122,7 @@ CONTROL_DEFAULTS = {
     'block': 'right mouse down',
     'dash': 'shift',
     'ability': 'e',
+    'ability2': 'q',
     'ult': 'x',
 }
 controls = CONTROL_DEFAULTS.copy()
@@ -159,6 +163,8 @@ network_local_snapshot = {
 network_remote_snapshot = None
 network_attack_sequence = 0
 remote_attack_sequence = 0
+network_ult_sequence = 0
+remote_ult_sequence = 0
 join_address_label = None
 NETWORK_PORT        = 50007
 
@@ -683,6 +689,8 @@ class PussBot:
         self.is_dead    = False
         self.training_dummy = training_dummy
         self.fear_label = None
+        self.stun_timer = 0.0
+        self.stun_label = None
 
         # Floating 3D Health Bar
         self.hp_bar_bg = Entity(parent=self.root, model='cube', color=color.black,
@@ -692,6 +700,34 @@ class PussBot:
 
     def update_ai(self, dt, target_pos):
         if self.is_dead or not self.root or self.training_dummy:
+            return
+
+        if self.stun_timer > 0:
+            self.stun_timer = max(0.0, self.stun_timer - dt)
+            self.is_attacking = False
+            if self.leg_l: self.leg_l.rotation_x = lerp(self.leg_l.rotation_x, 0, dt * 10)
+            if self.leg_r: self.leg_r.rotation_x = lerp(self.leg_r.rotation_x, 0, dt * 10)
+            if not self.stun_label:
+                self.stun_label = Text(
+                    text="CHARMED!",
+                    parent=self.root,
+                    position=(0, 2.9, 0),
+                    color=color.rgb(255/255, 130/255, 210/255),
+                    scale=1.5,
+                    billboard=True,
+                    origin=(0, 0),
+                )
+            else:
+                self.stun_label.visible = True
+            return
+        elif self.stun_label:
+            self.stun_label.visible = False
+
+        if selected_char == 'kitty' and shadow_remaining > 0:
+            if self.leg_l: self.leg_l.rotation_x = lerp(self.leg_l.rotation_x, 0, dt * 10)
+            if self.leg_r: self.leg_r.rotation_x = lerp(self.leg_r.rotation_x, 0, dt * 10)
+            if self.cooldown_timer > 0:
+                self.cooldown_timer -= dt
             return
 
         # Fall-off platform detection for bots!
@@ -864,7 +900,7 @@ class PussBot:
         diff = player.position - self.root.position
         diff.y = 0
         if diff.length() <= (self.attack_range + 0.6):
-            apply_damage_to_player(5.0)
+            apply_damage_to_player(5.0, attacker=self)
 
     def take_damage(self, amount, is_crit=False):
         if self.is_dead or not self.root:
@@ -1049,8 +1085,9 @@ def show_settings_menu():
         ('left', 'Move left'), ('right', 'Move right'),
         ('sprint', 'Sprint'), ('jump', 'Jump'), ('attack', 'Attack'),
         ('block', 'Block'), ('dash', 'Dash'),
-        ('ability', 'Whistle (Death)'),
-        ('ult', 'Ring of Fire Ult (Death)'),
+        ('ability', 'Ability (E)'),
+        ('ability2', 'Cute Eyes (Puss)'),
+        ('ult', 'Ultimate (X)'),
     )
     for index, (action, label) in enumerate(control_rows):
         y_pos = -0.12 - index * 0.040
@@ -1186,7 +1223,7 @@ def show_cheat_panel():
     cheat_panel_status_entity = status_text
 
     def submit_cheat():
-        global cheat_panel_status
+        global cheat_panel_status, cheat_code_input
         code = cheat_code_input.strip().lower()
         cheat_names = {
             'fearmeifudare': 'damage',
@@ -1204,14 +1241,13 @@ def show_cheat_panel():
         else:
             pending_cheats.add(effect)
             cheat_panel_status = 'Cheat activated for your next match.'
-        input_text.text = ''
+        cheat_code_input = ''
+        input_text.text = '_' if cheat_input_focused else ''
         status_text.text = cheat_panel_status
         cheat_panel_status_entity.color = (
             color.rgb(255/255, 120/255, 100/255)
             if not effect else color.rgb(130/255, 220/255, 150/255)
         )
-
-    cheat_code_input = ''
 
     submit_button = Button(
         parent=camera.ui, text='ACTIVATE', color=color.rgb(115/255, 45/255, 40/255),
@@ -1310,6 +1346,7 @@ def stop_network_session():
     global network_server_socket, network_connection_socket
     global network_role, network_connected, network_remote_snapshot
     global network_attack_sequence, remote_attack_sequence, network_generation
+    global network_ult_sequence, remote_ult_sequence
     network_running.clear()
     network_generation += 1
     for active_socket in (network_connection_socket, network_server_socket):
@@ -1325,6 +1362,8 @@ def stop_network_session():
     network_remote_snapshot = None
     network_attack_sequence = 0
     remote_attack_sequence = 0
+    network_ult_sequence = 0
+    remote_ult_sequence = 0
     while True:
         try:
             network_events.get_nowait()
@@ -1471,7 +1510,8 @@ def _network_exchange(connection, generation):
 
 def process_network_events():
     global network_connected, network_remote_snapshot, network_status_label
-    global remote_player, remote_attack_sequence
+    global remote_player, remote_attack_sequence, remote_ult_sequence
+    global remote_player_data, remote_player_char, remote_hp_bar_fill, remote_name_tag, remote_fear_label
     while True:
         try:
             event, payload = network_events.get_nowait()
@@ -1481,6 +1521,8 @@ def process_network_events():
             network_connected = True
             if game_state == 'join_menu':
                 begin_character_selection('multiplayer')
+            elif game_state == 'selection':
+                _update_selection_player2_slot()
             elif game_state == 'playing':
                 _create_remote_player(network_remote_snapshot.get('char', 'puss') if network_remote_snapshot else 'puss')
             if menu_status_text:
@@ -1489,10 +1531,30 @@ def process_network_events():
                 network_status_label.text = 'PLAYER CONNECTED'
         elif event == 'snapshot':
             network_remote_snapshot = payload
+            if game_state == 'selection':
+                _update_selection_player2_slot()
             if payload['attack_seq'] != remote_attack_sequence:
                 remote_attack_sequence = payload['attack_seq']
                 trigger_remote_player_attack()
                 _check_remote_attack(payload)
+            if payload.get('ult_seq', 0) != remote_ult_sequence and game_state == 'playing':
+                remote_ult_sequence = payload.get('ult_seq', 0)
+                if remote_ult_sequence > 0:
+                    _spawn_remote_ring_of_fire(
+                        float(payload.get('ult_cx', 0.0)),
+                        float(payload.get('ult_cz', 0.0)),
+                        float(payload.get('ult_yaw', 0.0)),
+                    )
+            # Extinguish ring of fire on P2 when P1's ult has ended
+            if _ring_of_fire_active and not payload.get('ult_active', False) and remote_ult_sequence > 0:
+                extinguish_ring_of_fire()
+            if (
+                game_mode == 'multiplayer'
+                and game_state == 'playing'
+                and payload.get('state', 'playing') == 'playing'
+                and (payload.get('ko') or payload.get('hp', 100.0) <= 0)
+            ):
+                trigger_game_over(victory=True)
         elif event == 'disconnected':
             network_connected = False
             network_remote_snapshot = None
@@ -1503,6 +1565,11 @@ def process_network_events():
             remote_player_char = None
             remote_hp_bar_fill = None
             remote_name_tag = None
+            if remote_fear_label:
+                deep_destroy(remote_fear_label)
+            remote_fear_label = None
+            if game_state == 'selection':
+                _update_selection_player2_slot()
             if menu_status_text:
                 menu_status_text.text = payload
             if network_status_label:
@@ -1747,12 +1814,46 @@ def _check_remote_attack(snapshot):
 # UI Tracking references
 card_buttons        = {}
 player1_char_text   = None
+player2_slot_refs   = None
 preview_char_name   = None
 preview_pivot       = None
 preview_model       = None
 
+def _update_selection_player2_slot():
+    if not player2_slot_refs:
+        return
+    av_border, av_fill, av_num, n_text, c_text, s_text = player2_slot_refs
+    names = {
+        'puss':    'Puss in Boots',
+        'kitty':   'Kitty Softpaws',
+        'death':   'Death',
+        'perrito': 'Perrito',
+    }
+    if network_connected:
+        snap = network_remote_snapshot or {}
+        char_key = snap.get('char')
+        r_state = snap.get('state', 'selection')
+        av_border.color = color.rgb(60/255, 160/255, 220/255)
+        av_fill.color = color.rgb(45/255, 115/255, 180/255)
+        av_num.color = color.white
+        n_text.color = color.white
+        c_text.text = names.get(char_key, 'Choosing...')
+        c_text.color = color.rgb(255/255, 215/255, 0/255)
+        s_text.text = '[ READY ]' if r_state == 'playing' else '[ CONNECTED ]'
+        s_text.color = color.rgb(50/255, 230/255, 80/255)
+    else:
+        av_border.color = color.rgb(70/255, 70/255, 80/255)
+        av_fill.color = color.rgb(50/255, 50/255, 60/255)
+        av_num.color = color.gray
+        n_text.color = color.gray
+        c_text.text = '---'
+        c_text.color = color.rgb(100/255, 100/255, 110/255)
+        s_text.text = '[ Waiting... ]'
+        s_text.color = color.rgb(140/255, 140/255, 150/255)
+
+
 def setup_selection_menu():
-    global player1_char_text, preview_char_name, preview_pivot
+    global player1_char_text, player2_slot_refs, preview_char_name, preview_pivot
     global game_state, menu_camera_pivot, preview_model
 
     for elem in list(selection_ui):
@@ -1847,11 +1948,12 @@ def setup_selection_menu():
                        x=-0.51, y=y_top - 0.052, z=-0.01,
                        color=status_col)
         selection_ui.extend([av_border, av_fill, av_num, n_text, c_text, s_text])
-        return c_text
+        return (av_border, av_fill, av_num, n_text, c_text, s_text)
 
     player1_char_text = make_player_slot(0, "Player 1 (Host)", "Puss in Boots",
-                                         "[ READY ]",  color.rgb(50/255, 230/255, 80/255),  0.19)
-    make_player_slot(1, "Player 2", "---", "[ Waiting... ]", color.rgb(140/255, 140/255, 150/255), 0.01)
+                                         "[ READY ]",  color.rgb(50/255, 230/255, 80/255),  0.19)[4]
+    player2_slot_refs = make_player_slot(1, "Player 2", "---", "[ Waiting... ]", color.rgb(140/255, 140/255, 150/255), 0.01)
+    _update_selection_player2_slot()
     make_player_slot(2, "Player 3", "---", "[ Open Slot ]",  color.rgb(100/255, 100/255, 110/255), -0.15)
     make_player_slot(3, "Player 4", "---", "[ Open Slot ]",  color.rgb(100/255, 100/255, 110/255), -0.31)
 
@@ -1882,9 +1984,6 @@ def setup_selection_menu():
     ]
 
     for char_key, label_txt, x_pos, y_pos, btn_col, border_col in chars:
-        card_border = Entity(parent=camera.ui, model='quad',
-                             color=border_col,
-                             scale=(0.178, 0.138), position=(x_pos, y_pos), z=0.02)
         card = Button(
             text            = label_txt,
             color           = btn_col,
@@ -1897,13 +1996,10 @@ def setup_selection_menu():
             text_size       = 0.95,
         )
         card.on_click = lambda c=char_key: select_preview_character(c)
-        selection_ui.extend([card_border, card])
-        card_buttons[char_key] = (card_border, card)
+        selection_ui.append(card)
+        card_buttons[char_key] = card
 
-    # CHOOSE CHARACTER button (Modern red gradient with border)
-    choose_border = Entity(parent=camera.ui, model='quad',
-                           color=color.rgb(255/255, 80/255, 80/255),
-                           scale=(0.36, 0.088), position=(0.0, -0.22), z=0.02)
+    # CHOOSE CHARACTER button
     btn_choose = Button(
         text            = "CHOOSE CHARACTER",
         color           = color.rgb(200/255, 30/255, 30/255),
@@ -1915,7 +2011,7 @@ def setup_selection_menu():
         text_size       = 1.15,
     )
     btn_choose.on_click = confirm_and_start_game
-    selection_ui.extend([choose_border, btn_choose])
+    selection_ui.append(btn_choose)
 
     btn_back = Button(
         text='BACK', color=color.rgb(55/255, 55/255, 65/255),
@@ -2002,23 +2098,12 @@ def select_preview_character(char_key):
     if player1_char_text:
         player1_char_text.text  = names[char_key]
 
-    # Highlight active card border
-    highlight_cols = {
-        'puss':    color.rgb(255/255, 200/255, 80/255),
-        'kitty':   color.rgb(80/255, 220/255, 240/255),
-        'death':   color.rgb(255/255, 80/255, 80/255),
-        'perrito': color.rgb(80/255, 240/255, 255/255),
-    }
-    dim_col = color.rgb(50/255, 50/255, 60/255)
-    for k, (border_ent, btn_ent) in card_buttons.items():
+    # Highlight active card
+    for k, btn_ent in card_buttons.items():
         if k == char_key:
-            border_ent.color = highlight_cols[k]
-            border_ent.scale = (0.188, 0.148)
-            btn_ent.scale    = (0.165, 0.125)
+            btn_ent.scale = (0.175, 0.133)
         else:
-            border_ent.color = dim_col
-            border_ent.scale = (0.178, 0.138)
-            btn_ent.scale    = (0.165, 0.125)
+            btn_ent.scale = (0.165, 0.125)
 
 
 def confirm_and_start_game():
@@ -2056,11 +2141,86 @@ CAMERA_CONFIG = {
 }
 current_pivot_height = 1.05
 
-# Dynamic Camera Zoom & FOV Scroll State
+# Dynamic Camera Zoom, FOV & Shake State
+cam_base_pos   = Vec3(0, 0.35, -4.5)
 cam_base_z     = -4.5
 cam_base_fov   = 50.0
 cam_zoom_delta = 0.0
 cam_fov_delta  = 0.0
+cam_shake_time = 0.0
+cam_shake_duration = 0.0
+cam_shake_intensity = 0.0
+
+# Character Abilities, Combos, Parry & Arena Cover State
+cute_eyes_cooldown = 0.0
+CUTE_EYES_COOLDOWN = 12.0
+CUTE_EYES_RADIUS   = 10.0
+CUTE_EYES_DURATION = 3.0
+
+gatita_cooldown    = 0.0
+GATITA_COOLDOWN    = 28.0
+gatita_remaining   = 0.0
+GATITA_DURATION    = 10.0
+
+shadow_cooldown    = 0.0
+SHADOW_COOLDOWN    = 25.0
+shadow_remaining   = 0.0
+SHADOW_DURATION    = 3.0
+
+combo_step         = 0
+combo_reset_timer  = 0.0
+block_start_time   = 0.0
+next_hit_guaranteed_crit = False
+arena_obstacles    = []
+
+
+def trigger_camera_shake(intensity=0.14, duration=0.16):
+    global cam_shake_intensity, cam_shake_duration, cam_shake_time
+    cam_shake_intensity = max(cam_shake_intensity, intensity)
+    cam_shake_duration = max(0.01, duration)
+    cam_shake_time = duration
+
+
+def spawn_arena_cover():
+    """Place low-poly stone pillars and wooden crates around the arena for cover."""
+    for obs in list(arena_obstacles):
+        deep_destroy(obs.get('entity'))
+    arena_obstacles.clear()
+
+    cover_specs = [
+        # (x, z, radius, height, kind)
+        (-13.0, -13.0, 1.4, 4.0, 'pillar'),
+        (13.0, -13.0, 1.4, 4.0, 'pillar'),
+        (-13.0, 13.0, 1.4, 4.0, 'pillar'),
+        (13.0, 13.0, 1.4, 4.0, 'pillar'),
+        (-18.0, 0.0, 1.2, 1.8, 'crate'),
+        (18.0, 0.0, 1.2, 1.8, 'crate'),
+    ]
+    for cx, cz, rad, height, kind in cover_specs:
+        if kind == 'pillar':
+            ent = Entity(
+                model='cube',
+                color=color.rgb(110/255, 115/255, 125/255),
+                texture='white_cube',
+                scale=(rad * 1.7, height, rad * 1.7),
+                position=(cx, height * 0.5, cz),
+            )
+            Entity(
+                parent=ent,
+                model='cube',
+                color=color.rgb(85/255, 90/255, 100/255),
+                scale=(1.15, 0.12, 1.15),
+                position=(0, 0.5, 0),
+            )
+        else:
+            ent = Entity(
+                model='cube',
+                color=color.rgb(135/255, 88/255, 45/255),
+                texture='white_cube',
+                scale=(rad * 1.8, height, rad * 1.8),
+                position=(cx, height * 0.5, cz),
+            )
+        arena_obstacles.append({'entity': ent, 'x': cx, 'z': cz, 'radius': rad})
 
 def start_game(char_key):
     global player, weapon_arm, arm_left, leg_left, leg_right, body_entity, weapon_entity
@@ -2072,8 +2232,50 @@ def start_game(char_key):
     global match_cheats
     global easter_egg_progress, easter_egg_active, easter_egg_escape_used
     global easter_egg_mouse_unlocked
-    global cam_base_z, cam_base_fov, cam_zoom_delta, cam_fov_delta
+    global cam_base_pos, cam_base_z, cam_base_fov, cam_zoom_delta, cam_fov_delta
+    global cam_shake_time, cam_shake_duration, cam_shake_intensity
+    global dash_cooldown, _whistle_cooldown, _whistle_remaining, _ult_cooldown, _ult_audio_remaining
+    global nine_lives_active, nine_lives_used, nine_lives_count, nine_lives_immunity, nine_lives_blink_timer
+    global cute_eyes_cooldown, gatita_cooldown, gatita_remaining, shadow_cooldown, shadow_remaining
+    global combo_step, combo_reset_timer, block_start_time, next_hit_guaranteed_crit
 
+    nine_lives_active = False
+    nine_lives_used = False
+    nine_lives_count = 0
+    nine_lives_immunity = 0.0
+    nine_lives_blink_timer = 0.0
+    cute_eyes_cooldown = 0.0
+    gatita_cooldown = 0.0
+    gatita_remaining = 0.0
+    shadow_cooldown = 0.0
+    shadow_remaining = 0.0
+    combo_step = 0
+    combo_reset_timer = 0.0
+    block_start_time = 0.0
+    next_hit_guaranteed_crit = False
+    cam_shake_time = 0.0
+    cam_shake_duration = 0.0
+    cam_shake_intensity = 0.0
+    for obs in list(arena_obstacles):
+        deep_destroy(obs.get('entity'))
+    arena_obstacles.clear()
+    cute_eyes_cooldown = 0.0
+    gatita_cooldown = 0.0
+    gatita_remaining = 0.0
+    shadow_cooldown = 0.0
+    shadow_remaining = 0.0
+    combo_step = 0
+    combo_reset_timer = 0.0
+    block_start_time = 0.0
+    next_hit_guaranteed_crit = False
+    cam_shake_time = 0.0
+    cam_shake_duration = 0.0
+    cam_shake_intensity = 0.0
+    dash_cooldown = 0.0
+    _whistle_cooldown = 0.0
+    _whistle_remaining = 0.0
+    _ult_cooldown = 0.0
+    _ult_audio_remaining = 0.0
     camera_yaw   = 0.0
     camera_pitch = 3.0
     easter_egg_progress = 0
@@ -2142,12 +2344,14 @@ def start_game(char_key):
     camera.position = cam_cfg['cam_pos']
     camera.rotation = cam_cfg['cam_rot']
     camera.fov      = cam_cfg.get('fov', 50)
+    cam_base_pos   = Vec3(cam_cfg['cam_pos'])
     cam_base_z     = cam_cfg['cam_pos'].z
     cam_base_fov   = float(cam_cfg.get('fov', 50))
     cam_zoom_delta = 0.0
     cam_fov_delta  = 0.0
 
     teardown_ring_of_fire()
+    spawn_arena_cover()
 
     mouse.locked = True
     game_state = 'playing'
@@ -2200,6 +2404,9 @@ WHISTLE_ICON_SIZE   = 0.15
 hud_ult_icon        = None
 hud_ult_cooldown    = None
 ULT_ICON_SIZE       = 0.16
+hud_ability_icon    = None   # Cute Eyes icon for Puss/Kitty/Perrito
+hud_ability_cooldown = None  # Dark overlay cooldown bar for the cute-eyes icon
+ABILITY_ICON_SIZE   = 0.15
 HUD_FONT = next(
     (font_name for font_name in ('GoogleSansPro-Regular.ttf', 'GoogleSans-Regular.ttf')
      if (current_dir / font_name).is_file()),
@@ -2207,11 +2414,21 @@ HUD_FONT = next(
 )
 block_indicator     = None
 autoblock_banner    = None
+nine_lives_active   = False
+nine_lives_used     = False
+nine_lives_count    = 0
+nine_lives_immunity = 0.0
+nine_lives_blink_timer = 0.0
+hud_nine_lives_ui   = []
+hud_nine_lives_icons = []
+hud_nine_lives_scratches = []
+hud_nine_lives_hint = None
 
 def build_hud():
     global hud_char_name, hud_hp_bar_bg, hud_hp_bar_fill, hud_hp_text, hud_dash_text
     global hud_kills_text, hud_special_perk, hud_controls, block_indicator, autoblock_banner
     global hud_whistle_icon, hud_whistle_cooldown, hud_ult_icon, hud_ult_cooldown
+    global hud_ability_icon, hud_ability_cooldown
 
     names = {
         'puss':    'Puss in Boots',
@@ -2296,7 +2513,19 @@ def build_hud():
             + (
                 f" | {_format_control_binding(controls['ability'])}: Whistle"
                 f" | {_format_control_binding(controls.get('ult', 'x'))}: Ring of Fire"
-                if selected_char == 'death' else ''
+                if selected_char == 'death' else (
+                    f" | {_format_control_binding(controls['ability'])}: 9 Lives"
+                    f" | {_format_control_binding(controls.get('ability2', 'q'))}: Cute Eyes"
+                    f" | {_format_control_binding(controls.get('ult', 'x'))}: Gatita Blade"
+                    if selected_char == 'puss' else (
+                        f" | {_format_control_binding(controls['ability'])}: 9 Lives"
+                        f" | {_format_control_binding(controls.get('ult', 'x'))}: Shadow Step"
+                        if selected_char == 'kitty' else (
+                            f" | {_format_control_binding(controls['ability'])}: Cute Eyes"
+                            if selected_char == 'perrito' else ''
+                        )
+                    )
+                )
             )
         ),
         origin = (0, -0.5),
@@ -2352,6 +2581,218 @@ def build_hud():
             visible  = False,
         )
         update_ult_hud()
+
+    if selected_char in ('puss', 'kitty'):
+        _build_nine_lives_hud()
+
+    # Cute Eyes ability icon for Puss (Q), Kitty (E), Perrito (E)
+    if selected_char in ('puss', 'kitty', 'perrito'):
+        ab_x, ab_y = 0.63, -0.36
+        hud_ability_icon = Entity(
+            parent   = camera.ui,
+            model    = 'quad',
+            texture  = 'assets/cuteeyes.png',
+            color    = color.white,
+            scale    = (ABILITY_ICON_SIZE, ABILITY_ICON_SIZE),
+            position = (ab_x, ab_y),
+            z        = 0,
+        )
+        hud_ability_cooldown = Entity(
+            parent   = camera.ui,
+            model    = 'quad',
+            color    = color.black,
+            scale    = (ABILITY_ICON_SIZE, 0.001),
+            origin   = (0, 0.5),
+            position = (ab_x, ab_y + ABILITY_ICON_SIZE / 2),
+            z        = -0.01,
+            visible  = False,
+        )
+
+    block_indicator = Text(
+        text="BLOCKING",
+        origin=(0, 0),
+        position=(0, -0.28),
+        scale=1.25,
+        color=color.azure,
+        font=HUD_FONT,
+        visible=False,
+    )
+
+
+def _build_nine_lives_hud():
+    """Build 9 separate cat-life icons with individual thin scratch marks (Death's sickle style)."""
+    global hud_nine_lives_hint
+
+    for elem in list(hud_nine_lives_ui):
+        deep_destroy(elem)
+    hud_nine_lives_ui.clear()
+    hud_nine_lives_icons.clear()
+    hud_nine_lives_scratches.clear()
+
+    start_x = 0.54
+    y_pos = -0.37
+    spacing = 0.036
+    active_col = color.white
+
+    for i in range(9):
+        ix = start_x + i * spacing
+        ear_l = Entity(parent=camera.ui, model='quad', color=active_col, scale=(0.0085, 0.0085), position=(ix - 0.0075, y_pos + 0.010), rotation=(0, 0, 25), z=0.01)
+        ear_r = Entity(parent=camera.ui, model='quad', color=active_col, scale=(0.0085, 0.0085), position=(ix + 0.0075, y_pos + 0.010), rotation=(0, 0, -25), z=0.01)
+        head = Entity(parent=camera.ui, model='circle', color=active_col, scale=(0.022, 0.022), position=(ix, y_pos), z=0.0)
+        scratch = Entity(
+            parent=camera.ui,
+            model='quad',
+            color=color.rgb(235/255, 35/255, 45/255),
+            scale=(0.030, 0.0028),
+            position=(ix, y_pos + 0.001),
+            rotation=(0, 0, -40),
+            z=-0.02,
+            visible=False,
+        )
+        hud_nine_lives_icons.append((ear_l, ear_r, head))
+        hud_nine_lives_scratches.append(scratch)
+        hud_nine_lives_ui.extend([ear_l, ear_r, head, scratch])
+
+    hud_nine_lives_hint = Text(
+        parent=camera.ui,
+        text=f"[{_format_control_binding(controls['ability'])}]",
+        origin=(0, 0),
+        position=(start_x - 0.034, y_pos),
+        scale=0.75,
+        color=color.rgb(200/255, 200/255, 210/255),
+        font=HUD_FONT,
+        z=-0.02,
+    )
+    hud_nine_lives_ui.append(hud_nine_lives_hint)
+    update_nine_lives_hud()
+
+
+def update_nine_lives_hud(life_lost=False, dead=False):
+    """Update each of the 9 separate life icons and scratch out lost lives."""
+    active_col = color.white
+    idle_col = color.rgba(255/255, 255/255, 255/255, 110/255)
+    dead_col = color.rgb(80/255, 80/255, 90/255)
+
+    if hud_nine_lives_hint:
+        hud_nine_lives_hint.visible = not nine_lives_used
+
+    if not nine_lives_used:
+        for ear_l, ear_r, head in hud_nine_lives_icons:
+            ear_l.color = idle_col
+            ear_r.color = idle_col
+            head.color = idle_col
+        for sc in hud_nine_lives_scratches:
+            sc.visible = False
+        return
+
+    lost_count = 9 - max(0, nine_lives_count)
+    for idx, (ear_l, ear_r, head) in enumerate(hud_nine_lives_icons):
+        is_lost = idx < lost_count
+        col = dead_col if is_lost else active_col
+        ear_l.color = col
+        ear_r.color = col
+        head.color = col
+        hud_nine_lives_scratches[idx].visible = is_lost
+
+
+def activate_nine_lives():
+    """Activate 9 Lives for Puss in Boots or Kitty Softpaws when pressing E."""
+    global nine_lives_active, nine_lives_used, nine_lives_count
+    if selected_char not in ('puss', 'kitty') or nine_lives_used or game_state != 'playing':
+        return
+
+    nine_lives_used = True
+    nine_lives_active = True
+    nine_lives_count = 9
+    update_nine_lives_hud()
+
+    banner = Text(
+        text='9 LIVES ACTIVATED!',
+        origin=(0, 0),
+        position=(0, 0.28),
+        scale=1.8,
+        color=color.white,
+        font=HUD_FONT,
+        parent=camera.ui,
+    )
+    banner.fade_out(duration=0.5, delay=1.2)
+    destroy(banner, delay=1.8)
+
+
+def _show_ability_banner(text_str, text_color=color.white):
+    banner = Text(
+        text=text_str,
+        origin=(0, 0),
+        position=(0, 0.28),
+        scale=1.7,
+        color=text_color,
+        font=HUD_FONT,
+        parent=camera.ui,
+    )
+    banner.fade_out(duration=0.5, delay=1.2)
+    destroy(banner, delay=1.8)
+
+
+def cast_cute_eyes():
+    """Cute Eyes (Puss Q / Perrito E): Charm and stun nearby bots for 3 seconds."""
+    global cute_eyes_cooldown
+    if selected_char not in ('puss', 'perrito') or cute_eyes_cooldown > 0 or game_state != 'playing' or player is None:
+        return
+
+    cute_eyes_cooldown = CUTE_EYES_COOLDOWN
+    update_ability_hud()
+    for bot in list(active_bots):
+        if bot.is_dead or not bot.root:
+            continue
+        diff = bot.root.position - player.position
+        diff.y = 0
+        if diff.length() <= CUTE_EYES_RADIUS:
+            bot.stun_timer = max(bot.stun_timer, CUTE_EYES_DURATION)
+            safe_blink(bot.root, color.rgb(255/255, 130/255, 210/255), duration=0.25)
+
+    _show_ability_banner('CUTE EYES!', color.rgb(255/255, 160/255, 225/255))
+
+
+def cast_gatita_blade():
+    """Gatita Blade (Puss X Ult): Grants 75% auto-block for 10 seconds."""
+    global gatita_cooldown, gatita_remaining
+    if selected_char != 'puss' or gatita_cooldown > 0 or gatita_remaining > 0 or game_state != 'playing' or player is None:
+        return
+
+    gatita_cooldown = GATITA_COOLDOWN
+    gatita_remaining = GATITA_DURATION
+    if weapon_entity:
+        weapon_entity.color = color.rgb(255/255, 230/255, 120/255)
+    trigger_camera_shake(0.14, 0.16)
+    _show_ability_banner('GATITA BLADE! (75% AUTO-BLOCK)', color.rgb(255/255, 225/255, 110/255))
+
+
+def _set_entity_alpha(ent, alpha_val):
+    if not ent:
+        return
+    for child in ent.children:
+        if isinstance(child, Text):
+            continue
+        if hasattr(child, 'color') and hasattr(child, 'model') and child.model:
+            try:
+                c = child.color
+                child.color = color.rgba(c[0], c[1], c[2], alpha_val)
+            except Exception:
+                pass
+        _set_entity_alpha(child, alpha_val)
+
+
+def cast_shadow_step():
+    """Shadow Step (Kitty X Ult): Semi-invisible & untargetable for 3s with backstab crits."""
+    global shadow_cooldown, shadow_remaining
+    if selected_char != 'kitty' or shadow_cooldown > 0 or shadow_remaining > 0 or game_state != 'playing' or player is None:
+        return
+
+    shadow_cooldown = SHADOW_COOLDOWN
+    shadow_remaining = SHADOW_DURATION
+    _set_entity_alpha(player, 0.35)
+    trigger_camera_shake(0.14, 0.16)
+    _show_ability_banner('SHADOW STEP!', color.rgb(110/255, 220/255, 245/255))
 
 
 def activate_easter_egg():
@@ -2521,20 +2962,32 @@ def update_hud():
         hud_kills_text.text = f"BOTS DEFEATED: {kills_count}"
 
 
-def apply_damage_to_player(amount):
-    """Handle damage taken by the player, checking manual block and Death's 50% autoblock."""
-    global player_hp, game_state
+def apply_damage_to_player(amount, attacker=None):
+    """Handle damage taken by the player, checking manual block/parry, 9-lives immunity, and auto-blocks."""
+    global player_hp, game_state, nine_lives_count, nine_lives_immunity, nine_lives_blink_timer
+    global next_hit_guaranteed_crit
 
-    if game_state != 'playing' or player_hp <= 0 or 'immortal' in match_cheats:
+    if game_state != 'playing' or player_hp <= 0 or 'immortal' in match_cheats or nine_lives_immunity > 0:
         return
 
-    # 1. Manual Block Check (RMB held)
+    # 1. Manual Block & Perfect Parry Check (RMB held within 0.2s)
     if is_blocking:
+        if (system_time.monotonic() - block_start_time) <= 0.20:
+            next_hit_guaranteed_crit = True
+            trigger_camera_shake(0.18, 0.16)
+            if attacker is not None and hasattr(attacker, 'stun_timer'):
+                attacker.stun_timer = max(attacker.stun_timer, 1.2)
+                if hasattr(attacker, 'root') and attacker.root:
+                    safe_blink(attacker.root, color.gold, duration=0.2)
+            _show_ability_banner('PARRY!', color.rgb(255/255, 220/255, 65/255))
         show_block_spark()
         return
 
-    # 2. Death's Passive: 50% Auto-Block Chance!
+    # 2. Auto-Block Passives (Death 50% / Puss Gatita Blade 75%)
     if selected_char == 'death' and random.random() < 0.50:
+        trigger_autoblock_effect()
+        return
+    if selected_char == 'puss' and gatita_remaining > 0 and random.random() < 0.75:
         trigger_autoblock_effect()
         return
 
@@ -2545,6 +2998,20 @@ def apply_damage_to_player(amount):
     safe_blink(player, color.red, duration=0.15)
 
     if player_hp <= 0:
+        if selected_char in ('puss', 'kitty') and nine_lives_active and nine_lives_count > 1:
+            nine_lives_count -= 1
+            player_hp = player_max_hp
+            nine_lives_immunity = 2.0
+            nine_lives_blink_timer = 0.0
+            update_hud()
+            update_nine_lives_hud(life_lost=True)
+            safe_blink(player, color.white, duration=0.25)
+            return
+
+        if selected_char in ('puss', 'kitty') and nine_lives_active:
+            nine_lives_count = 0
+            update_nine_lives_hud(dead=True)
+
         player_hp = 0
         update_hud()
         trigger_game_over()
@@ -2577,10 +3044,12 @@ def show_block_spark():
         invoke(lambda: setattr(block_indicator, 'color', color.azure) if block_indicator else None, delay=0.15)
 
 
-def trigger_game_over():
-    """Display Game Over screen and unlock mouse for clean interaction."""
+def trigger_game_over(victory=False):
+    """Display Game Over (or Victory/Defeat in multiplayer) and unlock mouse for clean interaction."""
     global game_state, game_over_ui_elems, _whistle_remaining, _whistle_bgm_paused
     global _ult_bgm_paused, _ult_audio_remaining
+    if game_state == 'game_over':
+        return
     game_state = 'game_over'
     mouse.locked  = False
     mouse.visible = True
@@ -2589,14 +3058,14 @@ def trigger_game_over():
 
     if _whistle_audio:
         try:
-            _whistle_audio.stop()
+            _whistle_audio.stop(destroy=False)
         except Exception:
             pass
     _whistle_remaining = 0.0
 
     if _deathult_audio:
         try:
-            _deathult_audio.stop()
+            _deathult_audio.stop(destroy=False)
         except Exception:
             pass
     _ult_audio_remaining = 0.0
@@ -2609,15 +3078,24 @@ def trigger_game_over():
         _whistle_bgm_paused = False
         _ult_bgm_paused = False
 
+    if game_mode == 'multiplayer':
+        headline = "VICTORY!" if victory else "DEFEAT!"
+        head_col = color.rgb(80/255, 235/255, 120/255) if victory else color.red
+        sub_txt = "You defeated Player 2!\nPress [R] for Character Select" if victory else "Player 2 defeated you!\nPress [R] for Character Select"
+    else:
+        headline = "YOU FELL IN BATTLE!"
+        head_col = color.red
+        sub_txt = f"Total Bots Defeated: {kills_count}\nPress [R] to Restart"
+
     t1 = Text(
-        text   = "YOU FELL IN BATTLE!",
+        text   = headline,
         origin = (0, 0),
         scale  = 3,
         y      = 0.1,
-        color  = color.red,
+        color  = head_col,
     )
     t2 = Text(
-        text   = f"Total Bots Defeated: {kills_count}\nPress [R] to Restart",
+        text   = sub_txt,
         origin = (0, 0),
         scale  = 1.5,
         y      = -0.05,
@@ -2657,34 +3135,65 @@ def respawn_player():
 # =============================================================================
 
 def trigger_attack():
-    """Animate weapons and detect melee hits against active Puss Bots."""
-    global is_attacking, network_attack_sequence
+    """Animate 3-hit combo weapons and detect melee hits against active Puss Bots."""
+    global is_attacking, network_attack_sequence, combo_step, combo_reset_timer
     if is_attacking:
         return
     is_attacking = True
     network_attack_sequence += 1
+    current_step = combo_step
+    combo_step = (combo_step + 1) % 3
+    combo_reset_timer = 1.1
 
     if selected_char == 'death':
-        # Death's dual scissor cleave with BOTH arms
-        if arm_left:
-            arm_left.animate_rotation(Vec3(-35, 30, -20), duration=0.09, curve=curve.linear)
-            arm_left.animate_position(Vec3(-0.70, 1.82, 0.45), duration=0.09, curve=curve.linear)
-        if weapon_arm:
-            weapon_arm.animate_rotation(Vec3(-35, -30, 20), duration=0.09, curve=curve.linear)
-            weapon_arm.animate_position(Vec3(0.70, 1.82, 0.45), duration=0.09, curve=curve.linear)
+        if current_step == 0:
+            # Swing
+            if arm_left:
+                arm_left.animate_rotation(Vec3(-35, 30, -20), duration=0.09, curve=curve.linear)
+                arm_left.animate_position(Vec3(-0.70, 1.82, 0.45), duration=0.09, curve=curve.linear)
+            if weapon_arm:
+                weapon_arm.animate_rotation(Vec3(-35, -30, 20), duration=0.09, curve=curve.linear)
+                weapon_arm.animate_position(Vec3(0.70, 1.82, 0.45), duration=0.09, curve=curve.linear)
+        elif current_step == 1:
+            # Uppercut
+            if arm_left:
+                arm_left.animate_rotation(Vec3(-75, 10, -10), duration=0.09, curve=curve.linear)
+                arm_left.animate_position(Vec3(-0.70, 1.98, 0.35), duration=0.09, curve=curve.linear)
+            if weapon_arm:
+                weapon_arm.animate_rotation(Vec3(-75, -10, 10), duration=0.09, curve=curve.linear)
+                weapon_arm.animate_position(Vec3(0.70, 1.98, 0.35), duration=0.09, curve=curve.linear)
+        else:
+            # Pierce
+            if arm_left:
+                arm_left.animate_rotation(Vec3(-12, 0, 0), duration=0.09, curve=curve.linear)
+                arm_left.animate_position(Vec3(-0.70, 1.82, 0.72), duration=0.09, curve=curve.linear)
+            if weapon_arm:
+                weapon_arm.animate_rotation(Vec3(-12, 0, 0), duration=0.09, curve=curve.linear)
+                weapon_arm.animate_position(Vec3(0.70, 1.82, 0.72), duration=0.09, curve=curve.linear)
     elif selected_char == 'perrito':
-        # Perrito swings his wooden stick sword in his mouth with a snappy horizontal bite-slash!
-        if weapon_arm:
-            weapon_arm.animate_rotation(Vec3(0, -60, 12), duration=0.07, curve=curve.linear)
-        if arm_left: # Head turns with the swing
-            arm_left.animate_rotation(Vec3(4, -40, 8), duration=0.07, curve=curve.linear)
+        if current_step == 0:
+            if weapon_arm: weapon_arm.animate_rotation(Vec3(0, -60, 12), duration=0.07, curve=curve.linear)
+            if arm_left: arm_left.animate_rotation(Vec3(4, -40, 8), duration=0.07, curve=curve.linear)
+        elif current_step == 1:
+            if weapon_arm: weapon_arm.animate_rotation(Vec3(-35, 25, -10), duration=0.07, curve=curve.linear)
+            if arm_left: arm_left.animate_rotation(Vec3(-18, 20, -6), duration=0.07, curve=curve.linear)
+        else:
+            if weapon_arm: weapon_arm.animate_rotation(Vec3(0, 0, 0), duration=0.07, curve=curve.linear)
+            if arm_left: arm_left.animate_rotation(Vec3(12, 0, 0), duration=0.07, curve=curve.linear)
     else:
-        # Puss / Kitty single rapier/sword thrust
+        # Puss / Kitty 3-hit combo: 0=Swing, 1=Uppercut, 2=Pierce
         if weapon_arm:
-            weapon_arm.animate_rotation(Vec3(-25, -20, 10), duration=0.09, curve=curve.linear)
-            weapon_arm.animate_position(Vec3(weapon_arm.x, weapon_arm.y, 0.35), duration=0.09, curve=curve.linear)
+            if current_step == 0:
+                weapon_arm.animate_rotation(Vec3(-20, -55, 35), duration=0.09, curve=curve.linear)
+                weapon_arm.animate_position(Vec3(weapon_arm.x, weapon_arm.y, 0.28), duration=0.09, curve=curve.linear)
+            elif current_step == 1:
+                weapon_arm.animate_rotation(Vec3(-80, 15, -15), duration=0.09, curve=curve.linear)
+                weapon_arm.animate_position(Vec3(weapon_arm.x, weapon_arm.y + 0.18, 0.25), duration=0.09, curve=curve.linear)
+            else:
+                weapon_arm.animate_rotation(Vec3(0, 0, 0), duration=0.09, curve=curve.linear)
+                weapon_arm.animate_position(Vec3(weapon_arm.x, weapon_arm.y, 0.58), duration=0.09, curve=curve.linear)
 
-    invoke(check_player_attack_hits, delay=0.08)
+    invoke(check_player_attack_hits, is_pierce=(current_step == 2), delay=0.08)
     invoke(reset_attack_arm, delay=0.15)
 
 
@@ -2705,16 +3214,19 @@ def reset_attack_arm():
     else:
         if weapon_arm:
             weapon_arm.animate_rotation(Vec3(0, 0, 0), duration=0.12, curve=curve.linear)
-            weapon_arm.animate_position(Vec3(weapon_arm.x, weapon_arm.y, 0.0), duration=0.12, curve=curve.linear)
+            weapon_arm.animate_position(Vec3(weapon_arm.x, 1.0, 0.0), duration=0.12, curve=curve.linear)
     is_attacking = False
 
 
-def check_player_attack_hits():
+def check_player_attack_hits(is_pierce=False):
     """Detect bots within melee strike range in front of the player."""
+    global next_hit_guaranteed_crit
     if player is None or game_state != 'playing':
         return
 
     hit_range = 4.2 if selected_char == 'death' else (3.3 if selected_char == 'perrito' else 2.8)
+    if is_pierce:
+        hit_range += 0.45
 
     # Detect if attack is executed while airborne/jumping for jumping critical strike!
     is_airborne = (not is_grounded) or (player and player.y > 0.05)
@@ -2733,13 +3245,19 @@ def check_player_attack_hits():
                 facing_dot = 1.0
 
             if facing_dot > 0.15:  # within forward strike cone
-                # Critical hit system: jumping attacks guarantee a crit with +15% extra crit damage!
-                is_crit = is_airborne or (random.random() < 0.30) or (facing_dot > 0.90)
+                backstab_crit = (
+                    selected_char == 'kitty' and shadow_remaining > 0 and dist > 0.01
+                    and bot.root.forward.normalized().dot(diff.normalized()) > 0.25
+                )
+                is_crit = is_airborne or next_hit_guaranteed_crit or backstab_crit or (random.random() < 0.30) or (facing_dot > 0.90)
+                if next_hit_guaranteed_crit:
+                    next_hit_guaranteed_crit = False
                 damage = player_damage * (1.1 if 'damage' in match_cheats else 1.0)
                 if is_crit:
                     # +15% extra crit damage on jump attacks
                     crit_mult = 1.8 * (1.15 if is_airborne else 1.0)
                     final_damage = damage * crit_mult
+                    trigger_camera_shake(0.15, 0.14)
                 else:
                     final_damage = damage
                 bot.take_damage(final_damage, is_crit=is_crit)
@@ -2755,11 +3273,18 @@ def check_player_attack_hits():
         if dist <= hit_range:
             facing_dot = player.forward.normalized().dot(diff.normalized()) if dist > 0.01 else 1.0
             if facing_dot > 0.15:
-                is_crit = is_airborne or (random.random() < 0.30) or (facing_dot > 0.90)
+                backstab_crit = (
+                    selected_char == 'kitty' and shadow_remaining > 0 and dist > 0.01
+                    and remote_player.forward.normalized().dot(diff.normalized()) > 0.25
+                )
+                is_crit = is_airborne or next_hit_guaranteed_crit or backstab_crit or (random.random() < 0.30) or (facing_dot > 0.90)
+                if next_hit_guaranteed_crit:
+                    next_hit_guaranteed_crit = False
                 damage = player_damage * (1.1 if 'damage' in match_cheats else 1.0)
                 if is_crit:
                     crit_mult = 1.8 * (1.15 if is_airborne else 1.0)
                     final_damage = damage * crit_mult
+                    trigger_camera_shake(0.15, 0.14)
                 else:
                     final_damage = damage
                 spawn_damage_number(remote_player.position, final_damage, is_crit=is_crit)
@@ -2834,17 +3359,8 @@ def show_pause_menu():
         ignore_paused = True,
     )
 
-    # ── Modern Outlined Buttons Helper ───────────────────────────────────────
+    # ── Pause Buttons Helper ─────────────────────────────────────────────────
     def make_pause_btn(label, ypos, fill_col, border_col, hover_col, on_click_fn):
-        bdr = Entity(
-            parent        = camera.ui,
-            model         = 'quad',
-            color         = border_col,
-            scale         = (0.34, 0.072),
-            position      = (0, ypos),
-            z             = 0.02,
-            ignore_paused = True,
-        )
         btn = Button(
             text            = label,
             color           = fill_col,
@@ -2857,7 +3373,7 @@ def show_pause_menu():
             ignore_paused   = True,
         )
         btn.on_click = on_click_fn
-        pause_ui_elems.extend([bdr, btn])
+        pause_ui_elems.append(btn)
         return btn
 
     # Modern Emerald Green Resume
@@ -2915,7 +3431,7 @@ def hide_pause_menu():
         easter_egg_cursor.visible = easter_egg_mouse_unlocked
 
 
-def teardown_gameplay():
+def teardown_gameplay(keep_network=False):
     """
     Tear down the current gameplay session completely and clean up all entities,
     HUD elements, bots, and overlays.
@@ -2927,6 +3443,7 @@ def teardown_gameplay():
     global hud_char_name, hud_hp_bar_bg, hud_hp_bar_fill, hud_hp_text
     global hud_dash_text, hud_kills_text, hud_special_perk, hud_controls
     global hud_whistle_icon, hud_whistle_cooldown, hud_ult_icon, hud_ult_cooldown
+    global hud_ability_icon, hud_ability_cooldown
     global block_indicator, autoblock_banner, game_over_ui_elems
     global camera_yaw, camera_pitch
     global easter_egg_progress, easter_egg_active, easter_egg_escape_used
@@ -2934,9 +3451,14 @@ def teardown_gameplay():
     global easter_egg_player_marker, easter_egg_bot_markers, easter_egg_cursor
     global training_dummy, network_status_label, remote_player
     global remote_player_data, remote_player_char, remote_hp_bar_fill, remote_name_tag
-    global _whistle_remaining, _whistle_bgm_paused
+    global _whistle_remaining, _whistle_bgm_paused, _ult_bgm_paused
     global cam_zoom_delta, cam_fov_delta
     global remote_fear_label
+    global nine_lives_active, nine_lives_used, nine_lives_count, nine_lives_immunity, nine_lives_blink_timer
+    global hud_nine_lives_hint
+    global cute_eyes_cooldown, gatita_cooldown, gatita_remaining, shadow_cooldown, shadow_remaining
+    global combo_step, combo_reset_timer, block_start_time, next_hit_guaranteed_crit
+    global cam_shake_time, cam_shake_duration, cam_shake_intensity
 
     cam_zoom_delta = 0.0
     cam_fov_delta  = 0.0
@@ -2945,7 +3467,7 @@ def teardown_gameplay():
 
     if _whistle_audio:
         try:
-            _whistle_audio.stop()
+            _whistle_audio.stop(destroy=False)
         except Exception:
             pass
     _whistle_remaining = 0.0
@@ -2986,7 +3508,8 @@ def teardown_gameplay():
     if remote_fear_label:
         deep_destroy(remote_fear_label)
     remote_fear_label = None
-    stop_network_session()
+    if not keep_network:
+        stop_network_session()
 
     # 4. Destroy active player model and all attached parts
     if player:
@@ -3012,6 +3535,7 @@ def teardown_gameplay():
     for hud_elem in [hud_char_name, hud_hp_bar_bg, hud_hp_bar_fill, hud_hp_text,
                      hud_dash_text, hud_kills_text, hud_controls,
                      hud_whistle_icon, hud_whistle_cooldown,
+                     hud_ability_icon, hud_ability_cooldown,
                      block_indicator, autoblock_banner]:
         if hud_elem:
             deep_destroy(hud_elem)
@@ -3019,7 +3543,34 @@ def teardown_gameplay():
     hud_char_name = hud_hp_bar_bg = hud_hp_bar_fill = hud_hp_text = None
     hud_dash_text = hud_kills_text = hud_controls = None
     hud_whistle_icon = hud_whistle_cooldown = None
+    hud_ability_icon = hud_ability_cooldown = None
     block_indicator = autoblock_banner = None
+    for nl_elem in list(hud_nine_lives_ui):
+        deep_destroy(nl_elem)
+    hud_nine_lives_ui.clear()
+    hud_nine_lives_icons.clear()
+    hud_nine_lives_scratches.clear()
+    hud_nine_lives_hint = None
+    nine_lives_active = False
+    nine_lives_used = False
+    nine_lives_count = 0
+    nine_lives_immunity = 0.0
+    nine_lives_blink_timer = 0.0
+    cute_eyes_cooldown = 0.0
+    gatita_cooldown = 0.0
+    gatita_remaining = 0.0
+    shadow_cooldown = 0.0
+    shadow_remaining = 0.0
+    combo_step = 0
+    combo_reset_timer = 0.0
+    block_start_time = 0.0
+    next_hit_guaranteed_crit = False
+    cam_shake_time = 0.0
+    cam_shake_duration = 0.0
+    cam_shake_intensity = 0.0
+    for obs in list(arena_obstacles):
+        deep_destroy(obs.get('entity'))
+    arena_obstacles.clear()
     if network_status_label:
         deep_destroy(network_status_label)
         network_status_label = None
@@ -3057,8 +3608,15 @@ def go_to_character_select():
     """
     Tear down gameplay and return directly to the character selection screen.
     """
-    teardown_gameplay()
+    global game_state, player_hp, network_local_snapshot
+    teardown_gameplay(keep_network=(game_mode == 'multiplayer'))
+    player_hp = 100.0
     game_state = 'selection'
+    if network_role:
+        with network_snapshot_lock:
+            network_local_snapshot['hp'] = 100.0
+            network_local_snapshot['ko'] = False
+            network_local_snapshot['state'] = 'selection'
     setup_selection_menu()
 
 
@@ -3080,8 +3638,23 @@ _whistle_remaining      = 0.0           # time left in the whistle animation
 _whistle_bgm_paused     = False         # whether battlesong is paused for the whistle
 WHISTLE_TERROR_RADIUS   = 20.0          # proximity slow & fear radius in meters
 
-# Load whistle with Ursina's audio system
-_whistle_audio = Audio('whistle.mp3', loop=False, autoplay=False)
+# Load whistle with Ursina's audio system (safely handle missing/unreadable files)
+def _safe_load_audio(filename):
+    candidates = [
+        current_dir / filename,
+        current_dir / 'assets' / filename,
+        current_dir.parent / filename,
+        current_dir.parent.parent / filename,
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            try:
+                return Audio(candidate, loop=False, autoplay=False)
+            except Exception as _e:
+                print(f'[audio] Could not load {candidate}: {_e}')
+    return None
+
+_whistle_audio = _safe_load_audio('whistle.mp3')
 
 
 def play_death_whistle():
@@ -3103,7 +3676,7 @@ def play_death_whistle():
 
     # Play audio when triggered with E
     try:
-        _whistle_audio.stop()
+        _whistle_audio.stop(destroy=False)
         _whistle_audio.play()
     except Exception:
         pass
@@ -3156,8 +3729,8 @@ _ring_of_fire_target    = None          # target locked in the 1v1
 _ring_of_fire_entities  = []            # all 3D flame quads, decals, and embers
 _ring_of_fire_embers    = []            # floating spark particle definitions
 
-# Death Ultimate Audio (deathult.mp3)
-_deathult_audio         = Audio('deathult.mp3', loop=False, autoplay=False)
+# Death Ultimate Audio (assets/deathult.mp3 or deathult.weba)
+_deathult_audio         = _safe_load_audio('assets/deathult.mp3') or _safe_load_audio('deathult.weba')
 _ult_bgm_paused         = False
 _ult_audio_remaining    = 0.0
 
@@ -3170,6 +3743,15 @@ def update_ult_hud():
     hud_ult_cooldown.scale_y = max(0.001, ULT_ICON_SIZE * cooldown_ratio)
 
 
+def update_ability_hud():
+    """Update the cute-eyes ability icon cooldown overlay for Puss, Kitty, Perrito."""
+    if not hud_ability_icon or not hud_ability_cooldown:
+        return
+    cooldown_ratio = clamp(cute_eyes_cooldown / CUTE_EYES_COOLDOWN, 0.0, 1.0)
+    hud_ability_cooldown.visible = cooldown_ratio > 0
+    hud_ability_cooldown.scale_y = max(0.001, ABILITY_ICON_SIZE * cooldown_ratio)
+
+
 def cast_death_ult():
     """
     Death's Ultimate: Ring of Fire (Puss in Boots: The Last Wish).
@@ -3180,12 +3762,13 @@ def cast_death_ult():
     global _ult_cooldown, _ring_of_fire_active, _ring_of_fire_center, _ring_of_fire_remaining
     global _ring_of_fire_target, _ring_of_fire_entities, _ring_of_fire_embers
     global _ring_of_fire_fwd, _ring_of_fire_right, _ring_of_fire_yaw
-    global _ult_bgm_paused, _ult_audio_remaining
+    global _ult_bgm_paused, _ult_audio_remaining, network_ult_sequence
 
     if _ult_cooldown > 0 or _ring_of_fire_active or player is None or game_state != 'playing':
         return
 
     _ult_cooldown = _ULT_COOLDOWN
+    network_ult_sequence += 1
     _ring_of_fire_active = True
     _ring_of_fire_remaining = _RING_OF_FIRE_DURATION
 
@@ -3202,7 +3785,7 @@ def cast_death_ult():
 
     try:
         if _deathult_audio:
-            _deathult_audio.stop()
+            _deathult_audio.stop(destroy=False)
             _deathult_audio.play()
     except Exception as _e:
         print(f'[audio] Could not play deathult.mp3: {_e}')
@@ -3279,21 +3862,41 @@ def cast_death_ult():
     invoke(_ignite_ring_of_fire, delay=0.15)
 
 
-def _ignite_ring_of_fire():
+def _spawn_remote_ring_of_fire(cx, cz, yaw):
+    """Spawn Death's Ring of Fire on the remote player's client so they see it and are contained inside."""
+    global _ring_of_fire_active, _ring_of_fire_center, _ring_of_fire_remaining
+    global _ring_of_fire_target, _ring_of_fire_fwd, _ring_of_fire_right, _ring_of_fire_yaw
+
+    if _ring_of_fire_active or player is None or game_state != 'playing':
+        return
+
+    _ring_of_fire_active = True
+    _ring_of_fire_remaining = _RING_OF_FIRE_DURATION
+    _ring_of_fire_center = Vec3(cx, 0.0, cz)
+    _ring_of_fire_yaw = yaw
+    _ring_of_fire_fwd = Vec3(math.sin(math.radians(yaw)), 0, math.cos(math.radians(yaw)))
+    _ring_of_fire_right = Vec3(_ring_of_fire_fwd.z, 0, -_ring_of_fire_fwd.x)
+    # On the remote client, both players are inside; set remote_player as target so it isn't pushed out
+    _ring_of_fire_target = remote_player
+    _ignite_ring_of_fire(skip_arm_anim=True)
+
+
+def _ignite_ring_of_fire(skip_arm_anim=False):
     """Erupt the massive lentil-seed shaped flame arena with bright glowing pink outline."""
     global _ring_of_fire_entities, _ring_of_fire_embers
 
     if not _ring_of_fire_active or player is None:
         return
 
-    # Death outward dual-sickle flare animation
-    if arm_left:
-        arm_left.animate_rotation(Vec3(-20, -50, 20), duration=0.25)
-        arm_left.animate_position(Vec3(-0.70, 1.82, 0.0), duration=0.25)
-    if weapon_arm:
-        weapon_arm.animate_rotation(Vec3(-20, 50, -20), duration=0.25)
-        weapon_arm.animate_position(Vec3(0.70, 1.82, 0.0), duration=0.25)
-    invoke(reset_attack_arm, delay=0.45)
+    # Death outward dual-sickle flare animation (only on caster's machine)
+    if not skip_arm_anim:
+        if arm_left:
+            arm_left.animate_rotation(Vec3(-20, -50, 20), duration=0.25)
+            arm_left.animate_position(Vec3(-0.70, 1.82, 0.0), duration=0.25)
+        if weapon_arm:
+            weapon_arm.animate_rotation(Vec3(-20, 50, -20), duration=0.25)
+            weapon_arm.animate_position(Vec3(0.70, 1.82, 0.0), duration=0.25)
+        invoke(reset_attack_arm, delay=0.45)
 
     L = _ring_of_fire_len   # 26.0
     W = _ring_of_fire_wid   # 16.0
@@ -3732,7 +4335,7 @@ def extinguish_ring_of_fire():
 
     if _deathult_audio:
         try:
-            _deathult_audio.stop()
+            _deathult_audio.stop(destroy=False)
         except Exception:
             pass
     _ult_audio_remaining = 0.0
@@ -3769,7 +4372,7 @@ def teardown_ring_of_fire():
 
     if _deathult_audio:
         try:
-            _deathult_audio.stop()
+            _deathult_audio.stop(destroy=False)
         except Exception:
             pass
     _ult_audio_remaining = 0.0
@@ -3886,7 +4489,9 @@ def input(key):
 
     # --- Block (hold RMB) ---
     if key == controls['block']:
+        global block_start_time
         is_blocking = True
+        block_start_time = system_time.monotonic()
         if player:
             player.animate_rotation(Vec3(-6, player.rotation_y, player.rotation_z), duration=0.1)
         if selected_char == 'death':
@@ -3944,16 +4549,34 @@ def input(key):
 
     # --- Jump (Space) ---
     if key == controls['jump'] and is_grounded and not is_blocking:
-        y_velocity = JUMP_FORCE
+        # Death, Puss, and Kitty jump higher than Perrito
+        if selected_char in ('death', 'puss', 'kitty'):
+            y_velocity = JUMP_FORCE * 1.45
+        else:
+            y_velocity = JUMP_FORCE
         is_grounded = False
 
-    # --- Death's Whistle (E) ---
-    if key == controls['ability'] and selected_char == 'death':
-        play_death_whistle()
+    # --- Character Ability (E): Death's Whistle / Puss & Kitty 9 Lives / Perrito Cute Eyes ---
+    if key == controls['ability']:
+        if selected_char == 'death':
+            play_death_whistle()
+        elif selected_char in ('puss', 'kitty'):
+            activate_nine_lives()
+        elif selected_char == 'perrito':
+            cast_cute_eyes()
 
-    # --- Death's Ultimate: Ring of Fire (X) ---
-    if (key == controls.get('ult', 'x') or key == 'x') and selected_char == 'death':
-        cast_death_ult()
+    # --- Secondary Ability (Q): Puss Cute Eyes ---
+    if key == controls.get('ability2', 'q') and selected_char == 'puss':
+        cast_cute_eyes()
+
+    # --- Character Ultimates (X): Death Ring of Fire / Puss Gatita Blade / Kitty Shadow Step ---
+    if key == controls.get('ult', 'x') or key == 'x':
+        if selected_char == 'death':
+            cast_death_ult()
+        elif selected_char == 'puss':
+            cast_gatita_blade()
+        elif selected_char == 'kitty':
+            cast_shadow_step()
 
     # --- Camera Zoom & FOV Scroll Controls ---
     global cam_zoom_delta, cam_fov_delta
@@ -3990,6 +4613,7 @@ def do_dash():
     forward = player.forward
     dash_multiplier = 1.3 if 'speed' in match_cheats else 1.0
     player.position += forward * DASH_FORCE * dash_multiplier
+    trigger_camera_shake(0.08, 0.10)
 
 
 # =============================================================================
@@ -4073,6 +4697,37 @@ def resolve_collisions():
                 remote_player.position += norm * push
                 bot.root.position -= norm * push
 
+    # 5. Arena Cover Obstacles (Pillars & Crates)
+    for obs in arena_obstacles:
+        ox, oz, orad = obs['x'], obs['z'], obs['radius']
+        obs_pos = Vec3(ox, 0, oz)
+        # Player vs Obstacle
+        diff = player.position - obs_pos
+        diff.y = 0
+        dist = diff.length()
+        min_d = player_radius + orad
+        if 0.0001 < dist < min_d:
+            player.position += diff.normalized() * (min_d - dist)
+        # Bots vs Obstacle
+        for bot in active_bots:
+            if bot.is_dead or not bot.root:
+                continue
+            b_diff = bot.root.position - obs_pos
+            b_diff.y = 0
+            b_dist = b_diff.length()
+            b_min = 0.50 + orad
+            if 0.0001 < b_dist < b_min:
+                bot.root.position += b_diff.normalized() * (b_min - b_dist)
+        # Remote Player vs Obstacle
+        if remote_player and network_connected:
+            r_rad = 0.75 if remote_player_char == 'death' else 0.50
+            r_diff = remote_player.position - obs_pos
+            r_diff.y = 0
+            r_dist = r_diff.length()
+            r_min = r_rad + orad
+            if 0.0001 < r_dist < r_min:
+                remote_player.position += r_diff.normalized() * (r_min - r_dist)
+
 
 # =============================================================================
 # MAIN UPDATE LOOP
@@ -4085,14 +4740,19 @@ def update():
     global bot_respawn_timer, _whistle_cooldown, _whistle_remaining, _whistle_bgm_paused
     global _ult_audio_remaining, _ult_bgm_paused
     global network_local_snapshot
+    global nine_lives_immunity, nine_lives_blink_timer
+    global cute_eyes_cooldown, gatita_cooldown, gatita_remaining, shadow_cooldown, shadow_remaining
+    global combo_step, combo_reset_timer, cam_shake_time
 
     dt = time.dt
     process_network_events()
 
     if game_state in (
-        'main_menu', 'play_menu', 'singleplayer_menu', 'multiplayer_menu',
+        'splash', 'main_menu', 'play_menu', 'singleplayer_menu', 'multiplayer_menu',
         'settings_menu', 'host_menu', 'join_menu',
     ):
+        if game_state == 'splash':
+            return
         panorama_angle = (time.time() * 0.035) % (2 * math.pi)
         if menu_camera_pivot:
             menu_camera_pivot.rotation_y = -math.degrees(panorama_angle)
@@ -4126,12 +4786,57 @@ def update():
             _ult_bgm_paused = False
 
     # 3D Turntable continuous rotation in selection menu
-    if game_state == 'selection' and preview_pivot:
-        preview_pivot.rotation_y += dt * 45.0
+    if game_state == 'selection':
+        if preview_pivot:
+            preview_pivot.rotation_y += dt * 45.0
+        if network_role:
+            with network_snapshot_lock:
+                network_local_snapshot['char'] = str(selected_preview_key)
+                network_local_snapshot['state'] = 'selection'
+                network_local_snapshot['hp'] = 100.0
+                network_local_snapshot['ko'] = False
         return
 
     if game_state != 'playing' or player is None:
         return
+
+    if cute_eyes_cooldown > 0:
+        cute_eyes_cooldown = max(0.0, cute_eyes_cooldown - dt)
+        update_ability_hud()
+    if gatita_cooldown > 0:
+        gatita_cooldown = max(0.0, gatita_cooldown - dt)
+    if gatita_remaining > 0:
+        gatita_remaining = max(0.0, gatita_remaining - dt)
+        if gatita_remaining <= 0 and weapon_entity:
+            weapon_entity.color = color.rgb(225/255, 235/255, 245/255)
+    if shadow_cooldown > 0:
+        shadow_cooldown = max(0.0, shadow_cooldown - dt)
+    if shadow_remaining > 0:
+        shadow_remaining = max(0.0, shadow_remaining - dt)
+        if shadow_remaining <= 0:
+            _set_entity_alpha(player, 1.0)
+    if combo_reset_timer > 0:
+        combo_reset_timer = max(0.0, combo_reset_timer - dt)
+        if combo_reset_timer <= 0:
+            combo_step = 0
+
+    if cam_shake_time > 0:
+        cam_shake_time = max(0.0, cam_shake_time - dt)
+        amp = cam_shake_intensity * (cam_shake_time / max(0.01, cam_shake_duration))
+        camera.position = Vec3(
+            cam_base_pos.x + random.uniform(-amp, amp),
+            cam_base_pos.y + random.uniform(-amp, amp),
+            cam_base_z + cam_zoom_delta,
+        )
+    elif camera.parent == camera_pivot:
+        camera.position = Vec3(cam_base_pos.x, cam_base_pos.y, cam_base_z + cam_zoom_delta)
+
+    if nine_lives_immunity > 0:
+        nine_lives_immunity = max(0.0, nine_lives_immunity - dt)
+        nine_lives_blink_timer -= dt
+        if nine_lives_blink_timer <= 0:
+            nine_lives_blink_timer = 0.25
+            safe_blink(player, color.white, duration=0.12)
 
     if network_connected:
         if not remote_player:
@@ -4240,110 +4945,111 @@ def update():
             bot.update_ai(dt, player.position)
 
     # -------------------------------------------------------
-    # BLOCK — disable horizontal movement
+    # BLOCK — disable horizontal movement (keep collisions & network sync active)
     # -------------------------------------------------------
+    is_moving = False
+    is_sprinting = False
     if is_blocking:
         if leg_left:   leg_left.rotation_x = 0
         if leg_right:  leg_right.rotation_x = 0
         if leg_back_l: leg_back_l.rotation_x = 0
         if leg_back_r: leg_back_r.rotation_x = 0
-        return
-
-    # -------------------------------------------------------
-    # MOVEMENT & INPUT
-    # -------------------------------------------------------
-    speed = BASE_SPEED * (1.3 if 'speed' in match_cheats else 1.0)
-    sprint_binding = controls['sprint']
-    is_sprinting = held_keys[sprint_binding]
-    if is_sprinting:
-        speed *= SPRINT_MULT
-    if selected_char == 'death' and _whistle_remaining > 0:
-        speed *= 0.25
-
-    cam_forward = camera_pivot.forward
-    cam_forward.y = 0
-    if cam_forward.length() > 0:
-        cam_forward = cam_forward.normalized()
-
-    cam_right = camera_pivot.right
-    cam_right.y = 0
-    if cam_right.length() > 0:
-        cam_right = cam_right.normalized()
-
-    move_dir = Vec3(0, 0, 0)
-    if held_keys[controls['forward']]: move_dir += cam_forward
-    if held_keys[controls['backward']]: move_dir -= cam_forward
-    if held_keys[controls['left']]: move_dir -= cam_right
-    if held_keys[controls['right']]: move_dir += cam_right
-
-    move_dir.y = 0
-    is_moving = move_dir.length() > 0
-
-    if is_moving:
-        move_dir = move_dir.normalized()
-        player.position += move_dir * speed * dt
-
-        target_rot_y = math.degrees(math.atan2(move_dir.x, move_dir.z))
-        angle_diff = (target_rot_y - player.rotation_y + 180) % 360 - 180
-        player.rotation_y += angle_diff * min(1.0, 15.0 * dt)
-
-        if selected_char == 'perrito':
-            # Quadruped natural dog trot: diagonal pairs swing together!
-            dog_freq = 24.0 if is_sprinting else 15.0
-            dog_amp  = 32.0 if is_sprinting else 22.0
-            walk_time += dt * dog_freq
-
-            if leg_left:   leg_left.rotation_x = math.sin(walk_time) * dog_amp
-            if leg_back_r: leg_back_r.rotation_x = math.sin(walk_time) * dog_amp
-            if leg_right:  leg_right.rotation_x = -math.sin(walk_time) * dog_amp
-            if leg_back_l: leg_back_l.rotation_x = -math.sin(walk_time) * dog_amp
-
-            # Happy wagging tail while trotting
-            if tail_entity:
-                tail_entity.rotation_y = math.sin(walk_time * 2.2) * 35.0
-            # Head bobbing
-            if arm_left:
-                arm_left.rotation_x = math.sin(walk_time * 2.0) * 8.0
-        else:
-            anim_speed = 20.0 if is_sprinting else 12.0
-            walk_time += dt * anim_speed
-            swing_amp = 38.0 if is_sprinting else 22.0
-
-            if leg_left:  leg_left.rotation_x = math.sin(walk_time) * swing_amp
-            if leg_right: leg_right.rotation_x = -math.sin(walk_time) * swing_amp
-
-            if not is_attacking and not is_blocking and _whistle_remaining <= 0:
-                if selected_char == 'death':
-                    if is_sprinting:
-                        if arm_left:   arm_left.rotation = Vec3(35, 20, -15)
-                        if weapon_arm: weapon_arm.rotation = Vec3(35, -20, 15)
-                    else:
-                        arm_swing = math.sin(walk_time) * 14.0
-                        if arm_left:   arm_left.rotation_x = arm_swing
-                        if weapon_arm: weapon_arm.rotation_x = -arm_swing
-                else:
-                    arm_swing = math.sin(walk_time) * (26.0 if is_sprinting else 16.0)
-                    if arm_left:   arm_left.rotation_x = arm_swing
-                    if weapon_arm: weapon_arm.rotation_x = -arm_swing * 0.4
     else:
-        if selected_char == 'perrito':
-            if leg_left:   leg_left.rotation_x = lerp(leg_left.rotation_x, 0, dt * 10)
-            if leg_right:  leg_right.rotation_x = lerp(leg_right.rotation_x, 0, dt * 10)
-            if leg_back_l: leg_back_l.rotation_x = lerp(leg_back_l.rotation_x, 0, dt * 10)
-            if leg_back_r: leg_back_r.rotation_x = lerp(leg_back_r.rotation_x, 0, dt * 10)
-            if tail_entity:
-                tail_entity.rotation_y = math.sin(time.time() * 5.0) * 20.0
-            if arm_left:
-                arm_left.rotation = Vec3(0, 0, 0)
-            if weapon_arm and not is_attacking and not is_blocking:
-                weapon_arm.rotation = Vec3(0, 0, 0)
-        else:
-            if leg_left:  leg_left.rotation_x = lerp(leg_left.rotation_x, 0, dt * 10)
-            if leg_right: leg_right.rotation_x = lerp(leg_right.rotation_x, 0, dt * 10)
+        # -------------------------------------------------------
+        # MOVEMENT & INPUT
+        # -------------------------------------------------------
+        speed = BASE_SPEED * (1.3 if 'speed' in match_cheats else 1.0)
+        sprint_binding = controls['sprint']
+        is_sprinting = held_keys[sprint_binding]
+        if is_sprinting:
+            speed *= SPRINT_MULT
+        if selected_char == 'death' and _whistle_remaining > 0:
+            speed *= 0.25
 
-            if not is_attacking and not is_blocking and _whistle_remaining <= 0:
-                if arm_left:   arm_left.rotation = Vec3(0, 0, 0)
-                if weapon_arm: weapon_arm.rotation = Vec3(0, 0, 0)
+        cam_forward = camera_pivot.forward
+        cam_forward.y = 0
+        if cam_forward.length() > 0:
+            cam_forward = cam_forward.normalized()
+
+        cam_right = camera_pivot.right
+        cam_right.y = 0
+        if cam_right.length() > 0:
+            cam_right = cam_right.normalized()
+
+        move_dir = Vec3(0, 0, 0)
+        if held_keys[controls['forward']]: move_dir += cam_forward
+        if held_keys[controls['backward']]: move_dir -= cam_forward
+        if held_keys[controls['left']]: move_dir -= cam_right
+        if held_keys[controls['right']]: move_dir += cam_right
+
+        move_dir.y = 0
+        is_moving = move_dir.length() > 0
+
+        if is_moving:
+            move_dir = move_dir.normalized()
+            player.position += move_dir * speed * dt
+
+            target_rot_y = math.degrees(math.atan2(move_dir.x, move_dir.z))
+            angle_diff = (target_rot_y - player.rotation_y + 180) % 360 - 180
+            player.rotation_y += angle_diff * min(1.0, 15.0 * dt)
+
+            if selected_char == 'perrito':
+                # Quadruped natural dog trot: diagonal pairs swing together!
+                dog_freq = 24.0 if is_sprinting else 15.0
+                dog_amp  = 32.0 if is_sprinting else 22.0
+                walk_time += dt * dog_freq
+
+                if leg_left:   leg_left.rotation_x = math.sin(walk_time) * dog_amp
+                if leg_back_r: leg_back_r.rotation_x = math.sin(walk_time) * dog_amp
+                if leg_right:  leg_right.rotation_x = -math.sin(walk_time) * dog_amp
+                if leg_back_l: leg_back_l.rotation_x = -math.sin(walk_time) * dog_amp
+
+                # Happy wagging tail while trotting
+                if tail_entity:
+                    tail_entity.rotation_y = math.sin(walk_time * 2.2) * 35.0
+                # Head bobbing
+                if arm_left:
+                    arm_left.rotation_x = math.sin(walk_time * 2.0) * 8.0
+            else:
+                anim_speed = 20.0 if is_sprinting else 12.0
+                walk_time += dt * anim_speed
+                swing_amp = 38.0 if is_sprinting else 22.0
+
+                if leg_left:  leg_left.rotation_x = math.sin(walk_time) * swing_amp
+                if leg_right: leg_right.rotation_x = -math.sin(walk_time) * swing_amp
+
+                if not is_attacking and not is_blocking and _whistle_remaining <= 0:
+                    if selected_char == 'death':
+                        if is_sprinting:
+                            if arm_left:   arm_left.rotation = Vec3(35, 20, -15)
+                            if weapon_arm: weapon_arm.rotation = Vec3(35, -20, 15)
+                        else:
+                            arm_swing = math.sin(walk_time) * 14.0
+                            if arm_left:   arm_left.rotation_x = arm_swing
+                            if weapon_arm: weapon_arm.rotation_x = -arm_swing
+                    else:
+                        arm_swing = math.sin(walk_time) * (26.0 if is_sprinting else 16.0)
+                        if arm_left:   arm_left.rotation_x = arm_swing
+                        if weapon_arm: weapon_arm.rotation_x = -arm_swing * 0.4
+        else:
+            if selected_char == 'perrito':
+                if leg_left:   leg_left.rotation_x = lerp(leg_left.rotation_x, 0, dt * 10)
+                if leg_right:  leg_right.rotation_x = lerp(leg_right.rotation_x, 0, dt * 10)
+                if leg_back_l: leg_back_l.rotation_x = lerp(leg_back_l.rotation_x, 0, dt * 10)
+                if leg_back_r: leg_back_r.rotation_x = lerp(leg_back_r.rotation_x, 0, dt * 10)
+                if tail_entity:
+                    tail_entity.rotation_y = math.sin(time.time() * 5.0) * 20.0
+                if arm_left:
+                    arm_left.rotation = Vec3(0, 0, 0)
+                if weapon_arm and not is_attacking and not is_blocking:
+                    weapon_arm.rotation = Vec3(0, 0, 0)
+            else:
+                if leg_left:  leg_left.rotation_x = lerp(leg_left.rotation_x, 0, dt * 10)
+                if leg_right: leg_right.rotation_x = lerp(leg_right.rotation_x, 0, dt * 10)
+
+                if not is_attacking and not is_blocking and _whistle_remaining <= 0:
+                    if arm_left:   arm_left.rotation = Vec3(0, 0, 0)
+                    if weapon_arm: weapon_arm.rotation = Vec3(0, 0, 0)
 
     # -------------------------------------------------------
     # CHARACTER COLLISIONS (Push apart players & bots)
@@ -4367,12 +5073,97 @@ def update():
                 'blocking': bool(is_blocking),
                 'attacking': bool(is_attacking),
                 'hp': float(player_hp),
+                'ko': bool(player_hp <= 0),
+                'state': 'playing',
+                'ult_seq': int(network_ult_sequence),
+                'ult_active': bool(_ring_of_fire_active),
+                'ult_cx': float(_ring_of_fire_center.x),
+                'ult_cz': float(_ring_of_fire_center.z),
+                'ult_yaw': float(_ring_of_fire_yaw),
             }
 
 
-if __name__ == '__main__':
-    # Initialize the main menu and its slowly orbiting arena panorama.
+splash_ui = []
+
+
+def _load_splash_texture(filename):
+    for folder in (current_dir, current_dir.parent, current_dir.parent.parent):
+        if (folder / filename).is_file():
+            tex = load_texture(filename, folder=folder)
+            if tex:
+                return tex
+    return None
+
+
+def _finish_splash_sequence():
+    for elem in list(splash_ui):
+        deep_destroy(elem)
+    splash_ui.clear()
     show_main_menu()
+
+
+def show_splash_sequence():
+    """Show loading1.png and loading2.png with fade-in/fade-out for 3 seconds each before the main menu."""
+    global game_state
+    textures = [tex for tex in (_load_splash_texture('loading1.png'), _load_splash_texture('loading2.png')) if tex]
+    if not textures:
+        show_main_menu()
+        return
+
+    game_state = 'splash'
+    mouse.locked = False
+    mouse.visible = False
+
+    backdrop = Entity(
+        parent=camera.ui,
+        model='quad',
+        color=color.black,
+        scale=(max(2.0, window.aspect_ratio * 2.0), 2.0),
+        z=-0.4,
+    )
+    splash_ui.append(backdrop)
+
+    duration_per_image = 3.0
+    fade_duration = 0.6
+
+    def _show_index(idx):
+        if idx >= len(textures):
+            _finish_splash_sequence()
+            return
+
+        tex = textures[idx]
+        tex_w = getattr(tex, 'width', 0) or 16
+        tex_h = getattr(tex, 'height', 0) or 9
+        img_aspect = tex_w / tex_h
+        win_aspect = window.aspect_ratio or (16 / 9)
+        if img_aspect <= win_aspect:
+            img_scale = (img_aspect, 1.0)
+        else:
+            img_scale = (win_aspect, win_aspect / img_aspect)
+
+        img_ent = Entity(
+            parent=camera.ui,
+            model='quad',
+            texture=tex,
+            color=color.rgba(1, 1, 1, 0),
+            scale=img_scale,
+            z=-0.5,
+        )
+        splash_ui.append(img_ent)
+        img_ent.fade_in(duration=fade_duration)
+        invoke(
+            lambda ent=img_ent: ent.fade_out(duration=fade_duration) if ent else None,
+            delay=duration_per_image - fade_duration,
+        )
+        destroy(img_ent, delay=duration_per_image + 0.05)
+        invoke(_show_index, idx + 1, delay=duration_per_image)
+
+    _show_index(0)
+
+
+if __name__ == '__main__':
+    # Show splash screens (loading1.png, loading2.png) before entering the main menu.
+    show_splash_sequence()
 
     # =============================================================================
     # RUN
