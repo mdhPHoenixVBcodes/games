@@ -157,14 +157,22 @@ network_running     = threading.Event()
 network_generation  = 0
 network_snapshot_lock = threading.Lock()
 network_local_snapshot = {
-    'x': 0.0, 'y': 0.0, 'z': 0.0, 'yaw': 0.0, 'attack_seq': 0,
+    'x': 0.0, 'y': 0.0, 'z': 0.0, 'yaw': 0.0, 'attack_seq': 0, 'attack_step': 0,
     'char': 'puss', 'moving': False, 'sprinting': False, 'blocking': False, 'hp': 100.0,
 }
 network_remote_snapshot = None
 network_attack_sequence = 0
+network_attack_step = 0
 remote_attack_sequence = 0
 network_ult_sequence = 0
 remote_ult_sequence = 0
+network_cute_eyes_seq = 0
+remote_cute_eyes_seq = 0
+player_charmed_timer = 0.0
+remote_invis_active = False
+remote_gatita_active = False
+remote_therapy_active = False
+remote_therapy_ring = None
 join_address_label = None
 NETWORK_PORT        = 50007
 
@@ -685,6 +693,7 @@ class PussBot:
         self.attack_cooldown = 1.3
         self.cooldown_timer = random.uniform(0.2, 0.8)
         self.is_attacking = False
+        self.combo_step = 0
         self.walk_time  = random.uniform(0.0, 3.0)
         self.is_dead    = False
         self.training_dummy = training_dummy
@@ -860,7 +869,8 @@ class PussBot:
 
         if dist > self.attack_range:
             move_dir = diff.normalized()
-            self.root.position += move_dir * self.speed * dt
+            aura_slow = 0.60 if (selected_char == 'perrito' and therapy_remaining > 0 and dist <= THERAPY_RADIUS) else 1.0
+            self.root.position += move_dir * self.speed * aura_slow * dt
 
             self.walk_time += dt * 13.0
             swing = math.sin(self.walk_time) * 22.0
@@ -876,10 +886,22 @@ class PussBot:
     def attack(self):
         self.is_attacking = True
         self.cooldown_timer = self.attack_cooldown
+        step = self.combo_step
+        self.combo_step = (self.combo_step + 1) % 3
 
         if self.weapon_arm and self.root:
-            self.weapon_arm.animate_rotation(Vec3(-35, -20, 10), duration=0.1, curve=curve.linear)
-            self.weapon_arm.animate_position(Vec3(self.weapon_arm.x, self.weapon_arm.y, 0.35), duration=0.1)
+            if step == 0:
+                # 0: Front Lunge
+                self.weapon_arm.animate_rotation(Vec3(-5, 0, 0), duration=0.1, curve=curve.linear)
+                self.weapon_arm.animate_position(Vec3(self.weapon_arm.x, self.weapon_arm.y, 0.62), duration=0.1)
+            elif step == 1:
+                # 1: Attack Swing
+                self.weapon_arm.animate_rotation(Vec3(-20, -60, 35), duration=0.1, curve=curve.linear)
+                self.weapon_arm.animate_position(Vec3(self.weapon_arm.x, self.weapon_arm.y, 0.30), duration=0.1)
+            else:
+                # 2: Uppercut
+                self.weapon_arm.animate_rotation(Vec3(-85, 15, -15), duration=0.1, curve=curve.linear)
+                self.weapon_arm.animate_position(Vec3(self.weapon_arm.x, 1.22, 0.26), duration=0.1)
 
         invoke(self.hit_check, delay=0.12)
         invoke(self.reset_attack, delay=0.25)
@@ -887,7 +909,7 @@ class PussBot:
     def reset_attack(self):
         if self.weapon_arm and not self.is_dead and self.root:
             self.weapon_arm.animate_rotation(Vec3(0, 0, 0), duration=0.12, curve=curve.linear)
-            self.weapon_arm.animate_position(Vec3(self.weapon_arm.x, self.weapon_arm.y, 0.0), duration=0.12)
+            self.weapon_arm.animate_position(Vec3(self.weapon_arm.x, 1.0, 0.0), duration=0.12)
         self.is_attacking = False
 
     def hit_check(self):
@@ -907,6 +929,8 @@ class PussBot:
             return
         if self.training_dummy:
             safe_blink(self.root, color.yellow, duration=0.12)
+            spawn_damage_number(self.root.position, amount, is_crit=is_crit)
+            record_dummy_damage(amount)
             return
         self.hp -= amount
 
@@ -1345,8 +1369,10 @@ def _local_ip_address():
 def stop_network_session():
     global network_server_socket, network_connection_socket
     global network_role, network_connected, network_remote_snapshot
-    global network_attack_sequence, remote_attack_sequence, network_generation
+    global network_attack_sequence, network_attack_step, remote_attack_sequence, network_generation
     global network_ult_sequence, remote_ult_sequence
+    global network_cute_eyes_seq, remote_cute_eyes_seq, player_charmed_timer
+    global remote_invis_active, remote_gatita_active, remote_therapy_active, remote_therapy_ring
     network_running.clear()
     network_generation += 1
     for active_socket in (network_connection_socket, network_server_socket):
@@ -1361,9 +1387,19 @@ def stop_network_session():
     network_connected = False
     network_remote_snapshot = None
     network_attack_sequence = 0
+    network_attack_step = 0
     remote_attack_sequence = 0
     network_ult_sequence = 0
     remote_ult_sequence = 0
+    network_cute_eyes_seq = 0
+    remote_cute_eyes_seq = 0
+    player_charmed_timer = 0.0
+    remote_invis_active = False
+    remote_gatita_active = False
+    remote_therapy_active = False
+    if remote_therapy_ring:
+        deep_destroy(remote_therapy_ring)
+        remote_therapy_ring = None
     while True:
         try:
             network_events.get_nowait()
@@ -1511,6 +1547,7 @@ def _network_exchange(connection, generation):
 def process_network_events():
     global network_connected, network_remote_snapshot, network_status_label
     global remote_player, remote_attack_sequence, remote_ult_sequence
+    global remote_cute_eyes_seq, player_charmed_timer
     global remote_player_data, remote_player_char, remote_hp_bar_fill, remote_name_tag, remote_fear_label
     while True:
         try:
@@ -1535,7 +1572,7 @@ def process_network_events():
                 _update_selection_player2_slot()
             if payload['attack_seq'] != remote_attack_sequence:
                 remote_attack_sequence = payload['attack_seq']
-                trigger_remote_player_attack()
+                trigger_remote_player_attack(int(payload.get('attack_step', 0)))
                 _check_remote_attack(payload)
             if payload.get('ult_seq', 0) != remote_ult_sequence and game_state == 'playing':
                 remote_ult_sequence = payload.get('ult_seq', 0)
@@ -1548,6 +1585,16 @@ def process_network_events():
             # Extinguish ring of fire on P2 when P1's ult has ended
             if _ring_of_fire_active and not payload.get('ult_active', False) and remote_ult_sequence > 0:
                 extinguish_ring_of_fire()
+            # Sync Cute Eyes charm in multiplayer
+            if payload.get('cute_eyes_seq', 0) != remote_cute_eyes_seq and game_state == 'playing':
+                remote_cute_eyes_seq = payload.get('cute_eyes_seq', 0)
+                if remote_cute_eyes_seq > 0 and player is not None:
+                    r_pos = Vec3(payload.get('x', 0.0), 0.0, payload.get('z', 0.0))
+                    p_pos = Vec3(player.x, 0.0, player.z)
+                    if (p_pos - r_pos).length() <= CUTE_EYES_RADIUS:
+                        player_charmed_timer = CUTE_EYES_DURATION
+                        safe_blink(player, color.rgb(255/255, 130/255, 210/255), duration=0.25)
+                        _show_ability_banner('CHARMED BY CUTE EYES!', color.rgb(255/255, 160/255, 225/255))
             if (
                 game_mode == 'multiplayer'
                 and game_state == 'playing'
@@ -1660,8 +1707,23 @@ def _create_remote_player(char_key='puss'):
     )
 
 
-def trigger_remote_player_attack():
-    """Animate attack weapon swings on the remote player character."""
+def _spawn_ground_sweep_vfx(pos, yaw):
+    """Spawn a glowing crimson/magenta ground sweep slash ring at floor level."""
+    sweep_ring = Entity(
+        model='circle',
+        color=color.rgba(255/255, 45/255, 110/255, 190/255),
+        position=Vec3(pos.x, 0.06, pos.z),
+        rotation=(90, yaw, 0),
+        scale=(1.6, 1.6, 1.0),
+        double_sided=True,
+    )
+    sweep_ring.animate_scale((9.2, 9.2, 1.0), duration=0.22, curve=curve.out_quad)
+    sweep_ring.fade_out(duration=0.24)
+    destroy(sweep_ring, delay=0.28)
+
+
+def trigger_remote_player_attack(attack_step=0):
+    """Animate attack combo stages on the remote player character."""
     if not remote_player or not remote_player_data:
         return
     remote_player._is_animating_attack = True
@@ -1669,21 +1731,60 @@ def trigger_remote_player_attack():
     arm_r = remote_player_data.get('weapon_arm')
 
     if remote_player_char == 'death':
-        if arm_l:
-            arm_l.animate_rotation(Vec3(-35, 30, -20), duration=0.09, curve=curve.linear)
-            arm_l.animate_position(Vec3(-0.70, 1.82, 0.45), duration=0.09, curve=curve.linear)
-        if arm_r:
-            arm_r.animate_rotation(Vec3(-35, -30, 20), duration=0.09, curve=curve.linear)
-            arm_r.animate_position(Vec3(0.70, 1.82, 0.45), duration=0.09, curve=curve.linear)
+        if attack_step == 0:
+            # 0: Front Lunge
+            if arm_l:
+                arm_l.animate_rotation(Vec3(-10, 0, 0), duration=0.09, curve=curve.linear)
+                arm_l.animate_position(Vec3(-0.70, 1.82, 0.78), duration=0.09, curve=curve.linear)
+            if arm_r:
+                arm_r.animate_rotation(Vec3(-10, 0, 0), duration=0.09, curve=curve.linear)
+                arm_r.animate_position(Vec3(0.70, 1.82, 0.78), duration=0.09, curve=curve.linear)
+        elif attack_step == 1:
+            # 1: Attack Swing
+            if arm_l:
+                arm_l.animate_rotation(Vec3(-35, 30, -20), duration=0.09, curve=curve.linear)
+                arm_l.animate_position(Vec3(-0.70, 1.82, 0.45), duration=0.09, curve=curve.linear)
+            if arm_r:
+                arm_r.animate_rotation(Vec3(-35, -30, 20), duration=0.09, curve=curve.linear)
+                arm_r.animate_position(Vec3(0.70, 1.82, 0.45), duration=0.09, curve=curve.linear)
+        elif attack_step == 2:
+            # 2: Uppercut
+            if arm_l:
+                arm_l.animate_rotation(Vec3(-82, 10, -12), duration=0.09, curve=curve.linear)
+                arm_l.animate_position(Vec3(-0.70, 2.02, 0.35), duration=0.09, curve=curve.linear)
+            if arm_r:
+                arm_r.animate_rotation(Vec3(-82, -10, 12), duration=0.09, curve=curve.linear)
+                arm_r.animate_position(Vec3(0.70, 2.02, 0.35), duration=0.09, curve=curve.linear)
+        else:
+            # 3: Ground Sweep Attack
+            if arm_l:
+                arm_l.animate_rotation(Vec3(25, 75, -55), duration=0.10, curve=curve.linear)
+                arm_l.animate_position(Vec3(-0.82, 1.18, 0.45), duration=0.10, curve=curve.linear)
+            if arm_r:
+                arm_r.animate_rotation(Vec3(25, -75, 55), duration=0.10, curve=curve.linear)
+                arm_r.animate_position(Vec3(0.82, 1.18, 0.45), duration=0.10, curve=curve.linear)
+            _spawn_ground_sweep_vfx(remote_player.position, remote_player.rotation_y)
     elif remote_player_char == 'perrito':
-        if arm_r:
-            arm_r.animate_rotation(Vec3(0, -60, 12), duration=0.07, curve=curve.linear)
-        if arm_l:
-            arm_l.animate_rotation(Vec3(4, -40, 8), duration=0.07, curve=curve.linear)
+        if attack_step == 0:
+            if arm_r: arm_r.animate_rotation(Vec3(-15, 0, 0), duration=0.07, curve=curve.linear)
+            if arm_l: arm_l.animate_rotation(Vec3(-15, 0, 0), duration=0.07, curve=curve.linear)
+        elif attack_step == 1:
+            if arm_r: arm_r.animate_rotation(Vec3(0, -65, 15), duration=0.07, curve=curve.linear)
+            if arm_l: arm_l.animate_rotation(Vec3(4, -45, 10), duration=0.07, curve=curve.linear)
+        else:
+            if arm_r: arm_r.animate_rotation(Vec3(-45, 20, -12), duration=0.07, curve=curve.linear)
+            if arm_l: arm_l.animate_rotation(Vec3(-28, 15, -8), duration=0.07, curve=curve.linear)
     else:
         if arm_r:
-            arm_r.animate_rotation(Vec3(-25, -20, 10), duration=0.09, curve=curve.linear)
-            arm_r.animate_position(Vec3(arm_r.x, arm_r.y, 0.35), duration=0.09, curve=curve.linear)
+            if attack_step == 0:
+                arm_r.animate_rotation(Vec3(-5, 0, 0), duration=0.09, curve=curve.linear)
+                arm_r.animate_position(Vec3(arm_r.x, arm_r.y, 0.65), duration=0.09, curve=curve.linear)
+            elif attack_step == 1:
+                arm_r.animate_rotation(Vec3(-20, -60, 35), duration=0.09, curve=curve.linear)
+                arm_r.animate_position(Vec3(arm_r.x, arm_r.y, 0.30), duration=0.09, curve=curve.linear)
+            else:
+                arm_r.animate_rotation(Vec3(-85, 15, -15), duration=0.09, curve=curve.linear)
+                arm_r.animate_position(Vec3(arm_r.x, arm_r.y + 0.22, 0.26), duration=0.09, curve=curve.linear)
 
     def _reset_remote_attack():
         if not remote_player or not remote_player_data:
@@ -1703,7 +1804,7 @@ def trigger_remote_player_attack():
         else:
             if ar:
                 ar.animate_rotation(Vec3(0, 0, 0), duration=0.12, curve=curve.linear)
-                ar.animate_position(Vec3(ar.x, ar.y, 0.0), duration=0.12, curve=curve.linear)
+                ar.animate_position(Vec3(ar.x, 1.0, 0.0), duration=0.12, curve=curve.linear)
         remote_player._is_animating_attack = False
 
     invoke(_reset_remote_attack, delay=0.18)
@@ -1712,6 +1813,7 @@ def trigger_remote_player_attack():
 def _apply_remote_snapshot(dt):
     global remote_player, remote_player_data, remote_player_char
     global remote_player_walk_time, remote_hp_bar_fill
+    global remote_invis_active, remote_gatita_active, remote_therapy_active, remote_therapy_ring
 
     if not remote_player or not network_remote_snapshot:
         return
@@ -1787,6 +1889,40 @@ def _apply_remote_snapshot(dt):
             else:
                 if arm_r: arm_r.rotation = Vec3(25, -45, 20)
 
+    # Sync Kitty Shadow Step invisibility
+    snap_invis = bool(snapshot.get('invis', False))
+    if snap_invis != remote_invis_active:
+        remote_invis_active = snap_invis
+        _set_entity_alpha(remote_player, 0.25 if snap_invis else 1.0)
+
+    # Sync Puss Gatita Blade golden glow
+    snap_gatita = bool(snapshot.get('gatita_active', False))
+    if snap_gatita != remote_gatita_active:
+        remote_gatita_active = snap_gatita
+        r_weap = remote_player_data.get('weapon_entity') if remote_player_data else None
+        if r_weap:
+            r_weap.color = color.rgb(255/255, 230/255, 120/255) if snap_gatita else color.rgb(225/255, 235/255, 245/255)
+
+    # Sync Perrito Therapy Aura ring
+    snap_therapy = bool(snapshot.get('therapy_active', False))
+    if snap_therapy != remote_therapy_active:
+        remote_therapy_active = snap_therapy
+        if snap_therapy:
+            if remote_therapy_ring:
+                deep_destroy(remote_therapy_ring)
+            remote_therapy_ring = Entity(
+                parent=remote_player,
+                model='circle',
+                color=color.rgba(255/255, 195/255, 120/255, 130/255),
+                position=(0, 0.06, 0),
+                rotation=(90, 0, 0),
+                scale=(THERAPY_RADIUS * 2.0, THERAPY_RADIUS * 2.0, 1.0),
+                double_sided=True,
+            )
+        elif remote_therapy_ring:
+            deep_destroy(remote_therapy_ring)
+            remote_therapy_ring = None
+
 
 def _check_remote_attack(snapshot):
     if not player or game_state != 'playing' or is_paused:
@@ -1799,12 +1935,19 @@ def _check_remote_attack(snapshot):
     offset = player.position - remote_pos
     offset.y = 0
     r_char = snapshot.get('char', 'puss')
+    r_step = int(snapshot.get('attack_step', 0))
+    is_sweep = (r_char == 'death' and r_step == 3)
     hit_range = 4.2 if r_char == 'death' else (3.3 if r_char == 'perrito' else 2.8)
-    if offset.length() <= hit_range and offset.length() > 0.01:
-        if direction.dot(offset.normalized()) > 0.15:
-            base_dmg = 15.0 if r_char == 'death' else (7.0 if r_char == 'perrito' else 5.0)
+    if is_sweep:
+        hit_range += 1.2
+    elif r_step == 0:
+        hit_range += 0.45
+    if offset.length() <= hit_range:
+        in_arc = is_sweep or offset.length() <= 0.01 or (direction.dot(offset.normalized()) > 0.15)
+        if in_arc:
+            base_dmg = (20.0 if is_sweep else 15.0) if r_char == 'death' else (7.0 if r_char == 'perrito' else 5.0)
             apply_damage_to_player(base_dmg)
-            spawn_damage_number(player.position, base_dmg, is_crit=False)
+            spawn_damage_number(player.position, base_dmg, is_crit=is_sweep)
 
 
 # =============================================================================
@@ -2167,8 +2310,23 @@ SHADOW_COOLDOWN    = 25.0
 shadow_remaining   = 0.0
 SHADOW_DURATION    = 3.0
 
+therapy_cooldown   = 0.0
+THERAPY_COOLDOWN   = 22.0
+therapy_remaining  = 0.0
+THERAPY_DURATION   = 6.0
+THERAPY_RADIUS     = 7.0
+THERAPY_HEAL_RATE  = 6.0
+therapy_aura_ring  = None
+
+dummy_damage_total = 0.0
+dummy_dps_window_start = 0.0
+dummy_last_hit_time = 0.0
+hud_dps_text       = None
+
 combo_step         = 0
+combo_count        = 0
 combo_reset_timer  = 0.0
+COMBO_WINDOW       = 2.0
 block_start_time   = 0.0
 next_hit_guaranteed_crit = False
 arena_obstacles    = []
@@ -2237,7 +2395,11 @@ def start_game(char_key):
     global dash_cooldown, _whistle_cooldown, _whistle_remaining, _ult_cooldown, _ult_audio_remaining
     global nine_lives_active, nine_lives_used, nine_lives_count, nine_lives_immunity, nine_lives_blink_timer
     global cute_eyes_cooldown, gatita_cooldown, gatita_remaining, shadow_cooldown, shadow_remaining
-    global combo_step, combo_reset_timer, block_start_time, next_hit_guaranteed_crit
+    global therapy_cooldown, therapy_remaining, therapy_aura_ring
+    global dummy_damage_total, dummy_dps_window_start, dummy_last_hit_time
+    global player_charmed_timer, network_cute_eyes_seq, remote_cute_eyes_seq
+    global remote_invis_active, remote_gatita_active, remote_therapy_active, remote_therapy_ring
+    global combo_step, combo_count, combo_reset_timer, block_start_time, next_hit_guaranteed_crit
 
     nine_lives_active = False
     nine_lives_used = False
@@ -2249,7 +2411,25 @@ def start_game(char_key):
     gatita_remaining = 0.0
     shadow_cooldown = 0.0
     shadow_remaining = 0.0
+    therapy_cooldown = 0.0
+    therapy_remaining = 0.0
+    if therapy_aura_ring:
+        deep_destroy(therapy_aura_ring)
+        therapy_aura_ring = None
+    dummy_damage_total = 0.0
+    dummy_dps_window_start = 0.0
+    dummy_last_hit_time = 0.0
+    player_charmed_timer = 0.0
+    network_cute_eyes_seq = 0
+    remote_cute_eyes_seq = 0
+    remote_invis_active = False
+    remote_gatita_active = False
+    remote_therapy_active = False
+    if remote_therapy_ring:
+        deep_destroy(remote_therapy_ring)
+        remote_therapy_ring = None
     combo_step = 0
+    combo_count = 0
     combo_reset_timer = 0.0
     block_start_time = 0.0
     next_hit_guaranteed_crit = False
@@ -2264,7 +2444,25 @@ def start_game(char_key):
     gatita_remaining = 0.0
     shadow_cooldown = 0.0
     shadow_remaining = 0.0
+    therapy_cooldown = 0.0
+    therapy_remaining = 0.0
+    if therapy_aura_ring:
+        deep_destroy(therapy_aura_ring)
+        therapy_aura_ring = None
+    dummy_damage_total = 0.0
+    dummy_dps_window_start = 0.0
+    dummy_last_hit_time = 0.0
+    player_charmed_timer = 0.0
+    network_cute_eyes_seq = 0
+    remote_cute_eyes_seq = 0
+    remote_invis_active = False
+    remote_gatita_active = False
+    remote_therapy_active = False
+    if remote_therapy_ring:
+        deep_destroy(remote_therapy_ring)
+        remote_therapy_ring = None
     combo_step = 0
+    combo_count = 0
     combo_reset_timer = 0.0
     block_start_time = 0.0
     next_hit_guaranteed_crit = False
@@ -2407,6 +2605,7 @@ ULT_ICON_SIZE       = 0.16
 hud_ability_icon    = None   # Cute Eyes icon for Puss/Kitty/Perrito
 hud_ability_cooldown = None  # Dark overlay cooldown bar for the cute-eyes icon
 ABILITY_ICON_SIZE   = 0.15
+hud_combo_text      = None
 HUD_FONT = next(
     (font_name for font_name in ('GoogleSansPro-Regular.ttf', 'GoogleSans-Regular.ttf')
      if (current_dir / font_name).is_file()),
@@ -2429,7 +2628,7 @@ def build_hud():
     global hud_char_name, hud_hp_bar_bg, hud_hp_bar_fill, hud_hp_text, hud_dash_text
     global hud_kills_text, hud_special_perk, hud_controls, block_indicator, autoblock_banner
     global hud_whistle_icon, hud_whistle_cooldown, hud_ult_icon, hud_ult_cooldown
-    global hud_ability_icon, hud_ability_cooldown
+    global hud_ability_icon, hud_ability_cooldown, hud_combo_text, hud_dps_text
 
     names = {
         'puss':    'Puss in Boots',
@@ -2523,6 +2722,7 @@ def build_hud():
                         f" | {_format_control_binding(controls.get('ult', 'x'))}: Shadow Step"
                         if selected_char == 'kitty' else (
                             f" | {_format_control_binding(controls['ability'])}: Cute Eyes"
+                            f" | {_format_control_binding(controls.get('ult', 'x'))}: Therapy Aura"
                             if selected_char == 'perrito' else ''
                         )
                     )
@@ -2619,6 +2819,45 @@ def build_hud():
         visible=False,
     )
 
+    hud_combo_text = Text(
+        text="",
+        origin=(0.5, 0.5),
+        position=(0.85, 0.39),
+        scale=1.9,
+        color=color.rgb(255/255, 200/255, 40/255),
+        font=HUD_FONT,
+        visible=False,
+    )
+
+    if game_mode == 'training':
+        hud_dps_text = Text(
+            text="DPS: 0.0 | TOTAL: 0",
+            origin=(-0.5, 0.5),
+            position=(-0.85, 0.30),
+            scale=0.95,
+            color=color.rgb(120/255, 235/255, 180/255),
+            font=HUD_FONT,
+        )
+
+
+def update_combo_hud():
+    """Show/hide and animate the continuous-attack combo counter (x2, x5, x17...)."""
+    if not hud_combo_text:
+        return
+    if combo_count >= 2:
+        hud_combo_text.text = f"x{combo_count}"
+        if combo_count >= 10:
+            hud_combo_text.color = color.rgb(255/255, 75/255, 45/255)
+        elif combo_count >= 5:
+            hud_combo_text.color = color.rgb(255/255, 145/255, 30/255)
+        else:
+            hud_combo_text.color = color.rgb(255/255, 215/255, 50/255)
+        hud_combo_text.visible = True
+        hud_combo_text.scale = 2.35
+        hud_combo_text.animate_scale(1.9, duration=0.14, curve=curve.out_quad)
+    else:
+        hud_combo_text.visible = False
+
 
 def _build_nine_lives_hud():
     """Build the 9 Lives ability icon (assets/9lives.png) with a brown 'E' label at the bottom."""
@@ -2712,12 +2951,13 @@ def _show_ability_banner(text_str, text_color=color.white):
 
 
 def cast_cute_eyes():
-    """Cute Eyes (Puss Q / Perrito E): Charm and stun nearby bots for 3 seconds."""
-    global cute_eyes_cooldown
+    """Cute Eyes (Puss E / Perrito E): Charm and stun nearby bots & remote player for 3 seconds."""
+    global cute_eyes_cooldown, network_cute_eyes_seq
     if selected_char not in ('puss', 'perrito') or cute_eyes_cooldown > 0 or game_state != 'playing' or player is None:
         return
 
     cute_eyes_cooldown = CUTE_EYES_COOLDOWN
+    network_cute_eyes_seq += 1
     update_ability_hud()
     for bot in list(active_bots):
         if bot.is_dead or not bot.root:
@@ -2771,6 +3011,43 @@ def cast_shadow_step():
     _set_entity_alpha(player, 0.35)
     trigger_camera_shake(0.14, 0.16)
     _show_ability_banner('SHADOW STEP!', color.rgb(110/255, 220/255, 245/255))
+
+
+def cast_therapy_aura():
+    """Therapy Aura (Perrito X Ult): 6s golden-pink healing aura that heals Perrito and slows nearby foes."""
+    global therapy_cooldown, therapy_remaining, therapy_aura_ring
+    if selected_char != 'perrito' or therapy_cooldown > 0 or therapy_remaining > 0 or game_state != 'playing' or player is None:
+        return
+
+    therapy_cooldown = THERAPY_COOLDOWN
+    therapy_remaining = THERAPY_DURATION
+    if therapy_aura_ring:
+        deep_destroy(therapy_aura_ring)
+    therapy_aura_ring = Entity(
+        parent=player,
+        model='circle',
+        color=color.rgba(255/255, 195/255, 120/255, 130/255),
+        position=(0, 0.06, 0),
+        rotation=(90, 0, 0),
+        scale=(THERAPY_RADIUS * 2.0, THERAPY_RADIUS * 2.0, 1.0),
+        double_sided=True,
+    )
+    trigger_camera_shake(0.10, 0.14)
+    _show_ability_banner('THERAPY AURA! (HEAL + SLOW)', color.rgb(255/255, 200/255, 140/255))
+
+
+def record_dummy_damage(amount):
+    """Track training dummy total damage and live DPS over the active hit window."""
+    global dummy_damage_total, dummy_dps_window_start, dummy_last_hit_time
+    now = system_time.monotonic()
+    if dummy_last_hit_time == 0.0 or (now - dummy_last_hit_time) > 3.0:
+        dummy_damage_total = 0.0
+        dummy_dps_window_start = now
+    dummy_damage_total += amount
+    dummy_last_hit_time = now
+    elapsed = max(0.5, now - dummy_dps_window_start)
+    if hud_dps_text:
+        hud_dps_text.text = f"DPS: {dummy_damage_total / elapsed:.1f} | TOTAL: {int(dummy_damage_total)}"
 
 
 def activate_easter_egg():
@@ -3080,6 +3357,21 @@ def trigger_game_over(victory=False):
         color  = color.white,
     )
     game_over_ui_elems.extend([t1, t2])
+    if game_mode == 'multiplayer':
+        def _quick_rematch():
+            teardown_gameplay(keep_network=True)
+            start_game(selected_char)
+        rematch_btn = Button(
+            parent=camera.ui,
+            text='REMATCH',
+            scale=(0.24, 0.075),
+            position=(0, -0.20),
+            color=color.rgb(45/255, 150/255, 90/255),
+            highlight_color=color.rgb(65/255, 185/255, 115/255),
+            on_click=_quick_rematch,
+        )
+        rematch_btn.text_entity.font = HUD_FONT
+        game_over_ui_elems.append(rematch_btn)
 
 
 def respawn_player():
@@ -3113,70 +3405,103 @@ def respawn_player():
 # =============================================================================
 
 def trigger_attack():
-    """Animate 3-hit combo weapons and detect melee hits against active Puss Bots."""
-    global is_attacking, network_attack_sequence, combo_step, combo_reset_timer
+    """Animate 3-hit combo (or Death's 4-stage combo with Ground Sweep) & track continuous combo."""
+    global is_attacking, network_attack_sequence, network_attack_step, combo_step, combo_count, combo_reset_timer
     if is_attacking:
         return
     is_attacking = True
+
+    if combo_reset_timer > 0:
+        combo_count += 1
+    else:
+        combo_count = 1
+    combo_reset_timer = COMBO_WINDOW
+    num_stages = 4 if selected_char == 'death' else 3
+    current_step = combo_step % num_stages
+    combo_step = (current_step + 1) % num_stages
+    network_attack_step = current_step
     network_attack_sequence += 1
-    current_step = combo_step
-    combo_step = (combo_step + 1) % 3
-    combo_reset_timer = 1.1
+    update_combo_hud()
+
+    # Slight forward lunge step + body lean on step 0 (Front Lunge)
+    if current_step == 0 and player is not None:
+        lunge_pos = player.position + player.forward * 0.42
+        lunge_pos.x = clamp(lunge_pos.x, -PLATFORM_HALF + 1.5, PLATFORM_HALF - 1.5)
+        lunge_pos.z = clamp(lunge_pos.z, -PLATFORM_HALF + 1.5, PLATFORM_HALF - 1.5)
+        player.position = lunge_pos
+        player.animate_rotation(Vec3(12, player.rotation_y, player.rotation_z), duration=0.08, curve=curve.linear)
 
     if selected_char == 'death':
         if current_step == 0:
-            # Swing
+            # 0: Front Lunge (dual sickle thrust forward)
+            if arm_left:
+                arm_left.animate_rotation(Vec3(-10, 0, 0), duration=0.09, curve=curve.linear)
+                arm_left.animate_position(Vec3(-0.70, 1.82, 0.78), duration=0.09, curve=curve.linear)
+            if weapon_arm:
+                weapon_arm.animate_rotation(Vec3(-10, 0, 0), duration=0.09, curve=curve.linear)
+                weapon_arm.animate_position(Vec3(0.70, 1.82, 0.78), duration=0.09, curve=curve.linear)
+        elif current_step == 1:
+            # 1: Attack Swing (wide cross slash)
             if arm_left:
                 arm_left.animate_rotation(Vec3(-35, 30, -20), duration=0.09, curve=curve.linear)
                 arm_left.animate_position(Vec3(-0.70, 1.82, 0.45), duration=0.09, curve=curve.linear)
             if weapon_arm:
                 weapon_arm.animate_rotation(Vec3(-35, -30, 20), duration=0.09, curve=curve.linear)
                 weapon_arm.animate_position(Vec3(0.70, 1.82, 0.45), duration=0.09, curve=curve.linear)
-        elif current_step == 1:
-            # Uppercut
+        elif current_step == 2:
+            # 2: Uppercut with weapons
             if arm_left:
-                arm_left.animate_rotation(Vec3(-75, 10, -10), duration=0.09, curve=curve.linear)
-                arm_left.animate_position(Vec3(-0.70, 1.98, 0.35), duration=0.09, curve=curve.linear)
+                arm_left.animate_rotation(Vec3(-82, 10, -12), duration=0.09, curve=curve.linear)
+                arm_left.animate_position(Vec3(-0.70, 2.02, 0.35), duration=0.09, curve=curve.linear)
             if weapon_arm:
-                weapon_arm.animate_rotation(Vec3(-75, -10, 10), duration=0.09, curve=curve.linear)
-                weapon_arm.animate_position(Vec3(0.70, 1.98, 0.35), duration=0.09, curve=curve.linear)
+                weapon_arm.animate_rotation(Vec3(-82, -10, 12), duration=0.09, curve=curve.linear)
+                weapon_arm.animate_position(Vec3(0.70, 2.02, 0.35), duration=0.09, curve=curve.linear)
         else:
-            # Pierce
+            # 3: Death Special Ground Sweep Attack
+            if player is not None:
+                player.animate_rotation(Vec3(22, player.rotation_y, player.rotation_z), duration=0.09, curve=curve.linear)
             if arm_left:
-                arm_left.animate_rotation(Vec3(-12, 0, 0), duration=0.09, curve=curve.linear)
-                arm_left.animate_position(Vec3(-0.70, 1.82, 0.72), duration=0.09, curve=curve.linear)
+                arm_left.animate_rotation(Vec3(25, 75, -55), duration=0.10, curve=curve.linear)
+                arm_left.animate_position(Vec3(-0.82, 1.18, 0.45), duration=0.10, curve=curve.linear)
             if weapon_arm:
-                weapon_arm.animate_rotation(Vec3(-12, 0, 0), duration=0.09, curve=curve.linear)
-                weapon_arm.animate_position(Vec3(0.70, 1.82, 0.72), duration=0.09, curve=curve.linear)
+                weapon_arm.animate_rotation(Vec3(25, -75, 55), duration=0.10, curve=curve.linear)
+                weapon_arm.animate_position(Vec3(0.82, 1.18, 0.45), duration=0.10, curve=curve.linear)
+            if player is not None:
+                _spawn_ground_sweep_vfx(player.position, player.rotation_y)
     elif selected_char == 'perrito':
         if current_step == 0:
-            if weapon_arm: weapon_arm.animate_rotation(Vec3(0, -60, 12), duration=0.07, curve=curve.linear)
-            if arm_left: arm_left.animate_rotation(Vec3(4, -40, 8), duration=0.07, curve=curve.linear)
+            # 0: Front Lunge
+            if weapon_arm: weapon_arm.animate_rotation(Vec3(-15, 0, 0), duration=0.07, curve=curve.linear)
+            if arm_left: arm_left.animate_rotation(Vec3(-15, 0, 0), duration=0.07, curve=curve.linear)
         elif current_step == 1:
-            if weapon_arm: weapon_arm.animate_rotation(Vec3(-35, 25, -10), duration=0.07, curve=curve.linear)
-            if arm_left: arm_left.animate_rotation(Vec3(-18, 20, -6), duration=0.07, curve=curve.linear)
+            # 1: Attack Swing
+            if weapon_arm: weapon_arm.animate_rotation(Vec3(0, -65, 15), duration=0.07, curve=curve.linear)
+            if arm_left: arm_left.animate_rotation(Vec3(4, -45, 10), duration=0.07, curve=curve.linear)
         else:
-            if weapon_arm: weapon_arm.animate_rotation(Vec3(0, 0, 0), duration=0.07, curve=curve.linear)
-            if arm_left: arm_left.animate_rotation(Vec3(12, 0, 0), duration=0.07, curve=curve.linear)
+            # 2: Uppercut
+            if weapon_arm: weapon_arm.animate_rotation(Vec3(-45, 20, -12), duration=0.07, curve=curve.linear)
+            if arm_left: arm_left.animate_rotation(Vec3(-28, 15, -8), duration=0.07, curve=curve.linear)
     else:
-        # Puss / Kitty 3-hit combo: 0=Swing, 1=Uppercut, 2=Pierce
+        # Puss / Kitty 3-hit combo: 0=Front Lunge, 1=Attack Swing, 2=Uppercut
         if weapon_arm:
             if current_step == 0:
-                weapon_arm.animate_rotation(Vec3(-20, -55, 35), duration=0.09, curve=curve.linear)
-                weapon_arm.animate_position(Vec3(weapon_arm.x, weapon_arm.y, 0.28), duration=0.09, curve=curve.linear)
+                weapon_arm.animate_rotation(Vec3(-5, 0, 0), duration=0.09, curve=curve.linear)
+                weapon_arm.animate_position(Vec3(weapon_arm.x, weapon_arm.y, 0.65), duration=0.09, curve=curve.linear)
             elif current_step == 1:
-                weapon_arm.animate_rotation(Vec3(-80, 15, -15), duration=0.09, curve=curve.linear)
-                weapon_arm.animate_position(Vec3(weapon_arm.x, weapon_arm.y + 0.18, 0.25), duration=0.09, curve=curve.linear)
+                weapon_arm.animate_rotation(Vec3(-20, -60, 35), duration=0.09, curve=curve.linear)
+                weapon_arm.animate_position(Vec3(weapon_arm.x, weapon_arm.y, 0.30), duration=0.09, curve=curve.linear)
             else:
-                weapon_arm.animate_rotation(Vec3(0, 0, 0), duration=0.09, curve=curve.linear)
-                weapon_arm.animate_position(Vec3(weapon_arm.x, weapon_arm.y, 0.58), duration=0.09, curve=curve.linear)
+                weapon_arm.animate_rotation(Vec3(-85, 15, -15), duration=0.09, curve=curve.linear)
+                weapon_arm.animate_position(Vec3(weapon_arm.x, weapon_arm.y + 0.22, 0.26), duration=0.09, curve=curve.linear)
 
-    invoke(check_player_attack_hits, is_pierce=(current_step == 2), delay=0.08)
+    invoke(check_player_attack_hits, is_pierce=(current_step == 0), is_ground_sweep=(selected_char == 'death' and current_step == 3), delay=0.08)
     invoke(reset_attack_arm, delay=0.15)
 
 
 def reset_attack_arm():
     global is_attacking
+    if player is not None and not is_blocking:
+        player.animate_rotation(Vec3(0, player.rotation_y, player.rotation_z), duration=0.10, curve=curve.linear)
     if selected_char == 'death':
         if arm_left:
             arm_left.animate_rotation(Vec3(0, 0, 0), duration=0.12, curve=curve.linear)
@@ -3196,14 +3521,17 @@ def reset_attack_arm():
     is_attacking = False
 
 
-def check_player_attack_hits(is_pierce=False):
+def check_player_attack_hits(is_pierce=False, is_ground_sweep=False):
     """Detect bots within melee strike range in front of the player."""
     global next_hit_guaranteed_crit
     if player is None or game_state != 'playing':
         return
 
     hit_range = 4.2 if selected_char == 'death' else (3.3 if selected_char == 'perrito' else 2.8)
-    if is_pierce:
+    if is_ground_sweep:
+        hit_range += 1.2
+        trigger_camera_shake(0.18, 0.16)
+    elif is_pierce:
         hit_range += 0.45
 
     # Detect if attack is executed while airborne/jumping for jumping critical strike!
@@ -3222,15 +3550,17 @@ def check_player_attack_hits(is_pierce=False):
             else:
                 facing_dot = 1.0
 
-            if facing_dot > 0.15:  # within forward strike cone
+            if is_ground_sweep or facing_dot > 0.15:  # ground sweep hits 360 around Death
                 backstab_crit = (
                     selected_char == 'kitty' and shadow_remaining > 0 and dist > 0.01
                     and bot.root.forward.normalized().dot(diff.normalized()) > 0.25
                 )
-                is_crit = is_airborne or next_hit_guaranteed_crit or backstab_crit or (random.random() < 0.30) or (facing_dot > 0.90)
+                is_crit = is_ground_sweep or is_airborne or next_hit_guaranteed_crit or backstab_crit or (random.random() < 0.30) or (facing_dot > 0.90)
                 if next_hit_guaranteed_crit:
                     next_hit_guaranteed_crit = False
                 damage = player_damage * (1.1 if 'damage' in match_cheats else 1.0)
+                if combo_count >= 2:
+                    damage *= (1.0 + min(0.50, (combo_count - 1) * 0.05))
                 if is_crit:
                     # +15% extra crit damage on jump attacks
                     crit_mult = 1.8 * (1.15 if is_airborne else 1.0)
@@ -3240,7 +3570,7 @@ def check_player_attack_hits(is_pierce=False):
                     final_damage = damage
                 bot.take_damage(final_damage, is_crit=is_crit)
                 if dist > 0.01:
-                    knockback = 0.95 if is_airborne else (0.75 if is_crit else 0.5)
+                    knockback = 1.15 if is_ground_sweep else (0.95 if is_airborne else (0.75 if is_crit else 0.5))
                     bot.root.position += diff.normalized() * knockback
 
     # Hit check against remote player in multiplayer!
@@ -3250,15 +3580,33 @@ def check_player_attack_hits(is_pierce=False):
         dist = diff.length()
         if dist <= hit_range:
             facing_dot = player.forward.normalized().dot(diff.normalized()) if dist > 0.01 else 1.0
-            if facing_dot > 0.15:
+            if is_ground_sweep or facing_dot > 0.15:
+                if network_remote_snapshot and network_remote_snapshot.get('gatita_active') and random.random() < 0.75:
+                    block_txt = Text(
+                        text='BLOCKED!',
+                        parent=scene,
+                        position=remote_player.position + Vec3(0, 2.3, 0),
+                        scale=5.0,
+                        color=color.gold,
+                        billboard=True,
+                        origin=(0, 0),
+                    )
+                    block_txt.animate_y(block_txt.y + 0.9, duration=0.45)
+                    block_txt.fade_out(duration=0.45)
+                    destroy(block_txt, delay=0.5)
+                    return
                 backstab_crit = (
                     selected_char == 'kitty' and shadow_remaining > 0 and dist > 0.01
                     and remote_player.forward.normalized().dot(diff.normalized()) > 0.25
                 )
-                is_crit = is_airborne or next_hit_guaranteed_crit or backstab_crit or (random.random() < 0.30) or (facing_dot > 0.90)
+                is_crit = is_ground_sweep or is_airborne or next_hit_guaranteed_crit or backstab_crit or (random.random() < 0.30) or (facing_dot > 0.90)
                 if next_hit_guaranteed_crit:
                     next_hit_guaranteed_crit = False
                 damage = player_damage * (1.1 if 'damage' in match_cheats else 1.0)
+                if combo_count >= 2:
+                    damage *= (1.0 + min(0.50, (combo_count - 1) * 0.05))
+                if combo_count >= 2:
+                    damage *= (1.0 + min(0.50, (combo_count - 1) * 0.05))
                 if is_crit:
                     crit_mult = 1.8 * (1.15 if is_airborne else 1.0)
                     final_damage = damage * crit_mult
@@ -3268,7 +3616,7 @@ def check_player_attack_hits(is_pierce=False):
                 spawn_damage_number(remote_player.position, final_damage, is_crit=is_crit)
                 safe_blink(remote_player, color.red, duration=0.12)
                 if dist > 0.01:
-                    knockback = 0.95 if is_airborne else (0.75 if is_crit else 0.5)
+                    knockback = 1.15 if is_ground_sweep else (0.95 if is_airborne else (0.75 if is_crit else 0.5))
                     remote_player.position += diff.normalized() * knockback
 
 
@@ -3421,7 +3769,7 @@ def teardown_gameplay(keep_network=False):
     global hud_char_name, hud_hp_bar_bg, hud_hp_bar_fill, hud_hp_text
     global hud_dash_text, hud_kills_text, hud_special_perk, hud_controls
     global hud_whistle_icon, hud_whistle_cooldown, hud_ult_icon, hud_ult_cooldown
-    global hud_ability_icon, hud_ability_cooldown
+    global hud_ability_icon, hud_ability_cooldown, hud_combo_text, hud_dps_text
     global block_indicator, autoblock_banner, game_over_ui_elems
     global camera_yaw, camera_pitch
     global easter_egg_progress, easter_egg_active, easter_egg_escape_used
@@ -3435,7 +3783,11 @@ def teardown_gameplay(keep_network=False):
     global nine_lives_active, nine_lives_used, nine_lives_count, nine_lives_immunity, nine_lives_blink_timer
     global hud_nine_lives_icon, hud_nine_lives_hint
     global cute_eyes_cooldown, gatita_cooldown, gatita_remaining, shadow_cooldown, shadow_remaining
-    global combo_step, combo_reset_timer, block_start_time, next_hit_guaranteed_crit
+    global therapy_cooldown, therapy_remaining, therapy_aura_ring
+    global dummy_damage_total, dummy_dps_window_start, dummy_last_hit_time
+    global player_charmed_timer, network_cute_eyes_seq, remote_cute_eyes_seq
+    global remote_invis_active, remote_gatita_active, remote_therapy_active, remote_therapy_ring
+    global combo_step, combo_count, combo_reset_timer, block_start_time, next_hit_guaranteed_crit
     global cam_shake_time, cam_shake_duration, cam_shake_intensity
 
     cam_zoom_delta = 0.0
@@ -3514,7 +3866,7 @@ def teardown_gameplay(keep_network=False):
                      hud_dash_text, hud_kills_text, hud_controls,
                      hud_whistle_icon, hud_whistle_cooldown,
                      hud_ability_icon, hud_ability_cooldown,
-                     block_indicator, autoblock_banner]:
+                     block_indicator, autoblock_banner, hud_combo_text, hud_dps_text]:
         if hud_elem:
             deep_destroy(hud_elem)
 
@@ -3522,7 +3874,7 @@ def teardown_gameplay(keep_network=False):
     hud_dash_text = hud_kills_text = hud_controls = None
     hud_whistle_icon = hud_whistle_cooldown = None
     hud_ability_icon = hud_ability_cooldown = None
-    block_indicator = autoblock_banner = None
+    block_indicator = autoblock_banner = hud_combo_text = hud_dps_text = None
     for nl_elem in list(hud_nine_lives_ui):
         deep_destroy(nl_elem)
     hud_nine_lives_ui.clear()
@@ -3540,7 +3892,25 @@ def teardown_gameplay(keep_network=False):
     gatita_remaining = 0.0
     shadow_cooldown = 0.0
     shadow_remaining = 0.0
+    therapy_cooldown = 0.0
+    therapy_remaining = 0.0
+    if therapy_aura_ring:
+        deep_destroy(therapy_aura_ring)
+        therapy_aura_ring = None
+    dummy_damage_total = 0.0
+    dummy_dps_window_start = 0.0
+    dummy_last_hit_time = 0.0
+    player_charmed_timer = 0.0
+    network_cute_eyes_seq = 0
+    remote_cute_eyes_seq = 0
+    remote_invis_active = False
+    remote_gatita_active = False
+    remote_therapy_active = False
+    if remote_therapy_ring:
+        deep_destroy(remote_therapy_ring)
+        remote_therapy_ring = None
     combo_step = 0
+    combo_count = 0
     combo_reset_timer = 0.0
     block_start_time = 0.0
     next_hit_guaranteed_crit = False
@@ -4546,7 +4916,7 @@ def input(key):
     if key == controls.get('ability2', 'q') and selected_char in ('puss', 'kitty'):
         activate_nine_lives()
 
-    # --- Character Ultimates (X): Death Ring of Fire / Puss Gatita Blade / Kitty Shadow Step ---
+    # --- Character Ultimates (X): Death Ring of Fire / Puss Gatita Blade / Kitty Shadow Step / Perrito Therapy Aura ---
     if key == controls.get('ult', 'x') or key == 'x':
         if selected_char == 'death':
             cast_death_ult()
@@ -4554,6 +4924,8 @@ def input(key):
             cast_gatita_blade()
         elif selected_char == 'kitty':
             cast_shadow_step()
+        elif selected_char == 'perrito':
+            cast_therapy_aura()
 
     # --- Camera Zoom & FOV Scroll Controls ---
     global cam_zoom_delta, cam_fov_delta
@@ -4719,7 +5091,8 @@ def update():
     global network_local_snapshot
     global nine_lives_immunity, nine_lives_blink_timer
     global cute_eyes_cooldown, gatita_cooldown, gatita_remaining, shadow_cooldown, shadow_remaining
-    global combo_step, combo_reset_timer, cam_shake_time
+    global therapy_cooldown, therapy_remaining, therapy_aura_ring, player_hp, player_charmed_timer
+    global combo_step, combo_count, combo_reset_timer, cam_shake_time
 
     dt = time.dt
     process_network_events()
@@ -4792,10 +5165,24 @@ def update():
         shadow_remaining = max(0.0, shadow_remaining - dt)
         if shadow_remaining <= 0:
             _set_entity_alpha(player, 1.0)
+    if therapy_cooldown > 0:
+        therapy_cooldown = max(0.0, therapy_cooldown - dt)
+    if therapy_remaining > 0:
+        therapy_remaining = max(0.0, therapy_remaining - dt)
+        if player_hp > 0 and player_hp < player_max_hp:
+            player_hp = min(player_max_hp, player_hp + THERAPY_HEAL_RATE * dt)
+            update_hud()
+        if therapy_remaining <= 0 and therapy_aura_ring:
+            deep_destroy(therapy_aura_ring)
+            therapy_aura_ring = None
+    if player_charmed_timer > 0:
+        player_charmed_timer = max(0.0, player_charmed_timer - dt)
     if combo_reset_timer > 0:
         combo_reset_timer = max(0.0, combo_reset_timer - dt)
         if combo_reset_timer <= 0:
             combo_step = 0
+            combo_count = 0
+            update_combo_hud()
 
     if cam_shake_time > 0:
         cam_shake_time = max(0.0, cam_shake_time - dt)
@@ -4942,6 +5329,13 @@ def update():
             speed *= SPRINT_MULT
         if selected_char == 'death' and _whistle_remaining > 0:
             speed *= 0.25
+        if player_charmed_timer > 0:
+            speed *= 0.40
+        if remote_player and remote_therapy_active:
+            rp_aura_diff = player.position - remote_player.position
+            rp_aura_diff.y = 0
+            if rp_aura_diff.length() <= THERAPY_RADIUS:
+                speed *= 0.60
 
         cam_forward = camera_pivot.forward
         cam_forward.y = 0
@@ -5044,6 +5438,7 @@ def update():
                 'z': float(player.z),
                 'yaw': float(player.rotation_y),
                 'attack_seq': int(network_attack_sequence),
+                'attack_step': int(network_attack_step),
                 'char': str(selected_char),
                 'moving': bool(is_moving) if 'is_moving' in locals() else False,
                 'sprinting': bool(is_sprinting) if 'is_sprinting' in locals() else False,
@@ -5057,6 +5452,10 @@ def update():
                 'ult_cx': float(_ring_of_fire_center.x),
                 'ult_cz': float(_ring_of_fire_center.z),
                 'ult_yaw': float(_ring_of_fire_yaw),
+                'cute_eyes_seq': int(network_cute_eyes_seq),
+                'invis': bool(selected_char == 'kitty' and shadow_remaining > 0),
+                'gatita_active': bool(selected_char == 'puss' and gatita_remaining > 0),
+                'therapy_active': bool(selected_char == 'perrito' and therapy_remaining > 0),
             }
 
 
