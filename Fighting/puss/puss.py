@@ -1086,7 +1086,7 @@ def show_settings_menu():
         ('sprint', 'Sprint'), ('jump', 'Jump'), ('attack', 'Attack'),
         ('block', 'Block'), ('dash', 'Dash'),
         ('ability', 'Ability (E)'),
-        ('ability2', 'Cute Eyes (Puss)'),
+        ('ability2', '9 Lives (Puss/Kitty)'),
         ('ult', 'Ultimate (X)'),
     )
     for index, (action, label) in enumerate(control_rows):
@@ -2420,6 +2420,7 @@ nine_lives_count    = 0
 nine_lives_immunity = 0.0
 nine_lives_blink_timer = 0.0
 hud_nine_lives_ui   = []
+hud_nine_lives_icon = None
 hud_nine_lives_icons = []
 hud_nine_lives_scratches = []
 hud_nine_lives_hint = None
@@ -2514,11 +2515,11 @@ def build_hud():
                 f" | {_format_control_binding(controls['ability'])}: Whistle"
                 f" | {_format_control_binding(controls.get('ult', 'x'))}: Ring of Fire"
                 if selected_char == 'death' else (
-                    f" | {_format_control_binding(controls['ability'])}: 9 Lives"
-                    f" | {_format_control_binding(controls.get('ability2', 'q'))}: Cute Eyes"
+                    f" | {_format_control_binding(controls['ability'])}: Cute Eyes"
+                    f" | {_format_control_binding(controls.get('ability2', 'q'))}: 9 Lives"
                     f" | {_format_control_binding(controls.get('ult', 'x'))}: Gatita Blade"
                     if selected_char == 'puss' else (
-                        f" | {_format_control_binding(controls['ability'])}: 9 Lives"
+                        f" | {_format_control_binding(controls.get('ability2', 'q'))}: 9 Lives"
                         f" | {_format_control_binding(controls.get('ult', 'x'))}: Shadow Step"
                         if selected_char == 'kitty' else (
                             f" | {_format_control_binding(controls['ability'])}: Cute Eyes"
@@ -2620,8 +2621,8 @@ def build_hud():
 
 
 def _build_nine_lives_hud():
-    """Build 9 separate cat-life icons with individual thin scratch marks (Death's sickle style)."""
-    global hud_nine_lives_hint
+    """Build the 9 Lives ability icon (assets/9lives.png) with a brown 'E' label at the bottom."""
+    global hud_nine_lives_icon, hud_nine_lives_hint
 
     for elem in list(hud_nine_lives_ui):
         deep_destroy(elem)
@@ -2629,70 +2630,47 @@ def _build_nine_lives_hud():
     hud_nine_lives_icons.clear()
     hud_nine_lives_scratches.clear()
 
-    start_x = 0.54
-    y_pos = -0.37
-    spacing = 0.036
-    active_col = color.white
-
-    for i in range(9):
-        ix = start_x + i * spacing
-        ear_l = Entity(parent=camera.ui, model='quad', color=active_col, scale=(0.0085, 0.0085), position=(ix - 0.0075, y_pos + 0.010), rotation=(0, 0, 25), z=0.01)
-        ear_r = Entity(parent=camera.ui, model='quad', color=active_col, scale=(0.0085, 0.0085), position=(ix + 0.0075, y_pos + 0.010), rotation=(0, 0, -25), z=0.01)
-        head = Entity(parent=camera.ui, model='circle', color=active_col, scale=(0.022, 0.022), position=(ix, y_pos), z=0.0)
-        scratch = Entity(
-            parent=camera.ui,
-            model='quad',
-            color=color.rgb(235/255, 35/255, 45/255),
-            scale=(0.030, 0.0028),
-            position=(ix, y_pos + 0.001),
-            rotation=(0, 0, -40),
-            z=-0.02,
-            visible=False,
-        )
-        hud_nine_lives_icons.append((ear_l, ear_r, head))
-        hud_nine_lives_scratches.append(scratch)
-        hud_nine_lives_ui.extend([ear_l, ear_r, head, scratch])
-
-    hud_nine_lives_hint = Text(
-        parent=camera.ui,
-        text=f"[{_format_control_binding(controls['ability'])}]",
-        origin=(0, 0),
-        position=(start_x - 0.034, y_pos),
-        scale=0.75,
-        color=color.rgb(200/255, 200/255, 210/255),
-        font=HUD_FONT,
-        z=-0.02,
+    nl_x, nl_y = 0.80, -0.36
+    hud_nine_lives_icon = Entity(
+        parent   = camera.ui,
+        model    = 'quad',
+        texture  = 'assets/9lives.png',
+        color    = color.white,
+        scale    = (ABILITY_ICON_SIZE, ABILITY_ICON_SIZE),
+        position = (nl_x, nl_y),
+        z        = 0,
     )
-    hud_nine_lives_ui.append(hud_nine_lives_hint)
+    hud_nine_lives_hint = Text(
+        parent   = camera.ui,
+        text     = _format_control_binding(controls.get('ability2', 'q')),
+        origin   = (0, 0),
+        position = (nl_x, nl_y - ABILITY_ICON_SIZE / 2 + 0.012),
+        scale    = 1.1,
+        color    = color.rgb(150/255, 80/255, 30/255),
+        font     = HUD_FONT,
+        z        = -0.02,
+    )
+    hud_nine_lives_ui.extend([hud_nine_lives_icon, hud_nine_lives_hint])
     update_nine_lives_hud()
 
 
 def update_nine_lives_hud(life_lost=False, dead=False):
-    """Update each of the 9 separate life icons and scratch out lost lives."""
-    active_col = color.white
-    idle_col = color.rgba(255/255, 255/255, 255/255, 110/255)
-    dead_col = color.rgb(80/255, 80/255, 90/255)
-
-    if hud_nine_lives_hint:
-        hud_nine_lives_hint.visible = not nine_lives_used
-
-    if not nine_lives_used:
-        for ear_l, ear_r, head in hud_nine_lives_icons:
-            ear_l.color = idle_col
-            ear_r.color = idle_col
-            head.color = idle_col
-        for sc in hud_nine_lives_scratches:
-            sc.visible = False
+    """Update the 9 Lives icon state based on activation and remaining lives."""
+    if not hud_nine_lives_icon:
         return
 
-    lost_count = 9 - max(0, nine_lives_count)
-    for idx, (ear_l, ear_r, head) in enumerate(hud_nine_lives_icons):
-        is_lost = idx < lost_count
-        col = dead_col if is_lost else active_col
-        ear_l.color = col
-        ear_r.color = col
-        head.color = col
-        hud_nine_lives_scratches[idx].visible = is_lost
+    if not nine_lives_used:
+        hud_nine_lives_icon.color = color.white
+        if hud_nine_lives_hint:
+            hud_nine_lives_hint.visible = True
+    elif dead or nine_lives_count <= 0:
+        hud_nine_lives_icon.color = color.rgb(90/255, 90/255, 95/255)
+        if hud_nine_lives_hint:
+            hud_nine_lives_hint.visible = False
+    else:
+        hud_nine_lives_icon.color = color.rgba(255/255, 255/255, 255/255, 190/255)
+        if hud_nine_lives_hint:
+            hud_nine_lives_hint.visible = True
 
 
 def activate_nine_lives():
@@ -3455,7 +3433,7 @@ def teardown_gameplay(keep_network=False):
     global cam_zoom_delta, cam_fov_delta
     global remote_fear_label
     global nine_lives_active, nine_lives_used, nine_lives_count, nine_lives_immunity, nine_lives_blink_timer
-    global hud_nine_lives_hint
+    global hud_nine_lives_icon, hud_nine_lives_hint
     global cute_eyes_cooldown, gatita_cooldown, gatita_remaining, shadow_cooldown, shadow_remaining
     global combo_step, combo_reset_timer, block_start_time, next_hit_guaranteed_crit
     global cam_shake_time, cam_shake_duration, cam_shake_intensity
@@ -3550,6 +3528,7 @@ def teardown_gameplay(keep_network=False):
     hud_nine_lives_ui.clear()
     hud_nine_lives_icons.clear()
     hud_nine_lives_scratches.clear()
+    hud_nine_lives_icon = None
     hud_nine_lives_hint = None
     nine_lives_active = False
     nine_lives_used = False
@@ -4556,18 +4535,16 @@ def input(key):
             y_velocity = JUMP_FORCE
         is_grounded = False
 
-    # --- Character Ability (E): Death's Whistle / Puss & Kitty 9 Lives / Perrito Cute Eyes ---
+    # --- Character Ability (E): Death's Whistle / Puss & Perrito Cute Eyes ---
     if key == controls['ability']:
         if selected_char == 'death':
             play_death_whistle()
-        elif selected_char in ('puss', 'kitty'):
-            activate_nine_lives()
-        elif selected_char == 'perrito':
+        elif selected_char in ('puss', 'perrito'):
             cast_cute_eyes()
 
-    # --- Secondary Ability (Q): Puss Cute Eyes ---
-    if key == controls.get('ability2', 'q') and selected_char == 'puss':
-        cast_cute_eyes()
+    # --- Secondary Ability (Q): Puss & Kitty 9 Lives ---
+    if key == controls.get('ability2', 'q') and selected_char in ('puss', 'kitty'):
+        activate_nine_lives()
 
     # --- Character Ultimates (X): Death Ring of Fire / Puss Gatita Blade / Kitty Shadow Step ---
     if key == controls.get('ult', 'x') or key == 'x':
