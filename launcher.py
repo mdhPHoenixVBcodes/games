@@ -174,11 +174,11 @@ class GameLauncher(tk.Tk):
         threading.Thread(target=task, daemon=True).start()
 
     def load_icon_image(self, icon_path, size=(52, 52)):
-        """Fast, robust cached icon loader."""
+        """Fast, robust cached icon loader that always fits within `size`."""
         if not icon_path or not icon_path.exists():
             return None
 
-        cache_key = str(icon_path)
+        cache_key = (str(icon_path), size)
         if cache_key in self.icon_cache:
             return self.icon_cache[cache_key]
 
@@ -186,10 +186,17 @@ class GameLauncher(tk.Tk):
             if HAS_PIL:
                 with Image.open(icon_path) as img:
                     img = img.convert("RGBA")
-                    img = img.resize(size, Image.Resampling.LANCZOS)
-                    photo = ImageTk.PhotoImage(img)
+                    img.thumbnail(size, Image.Resampling.LANCZOS)
+                    canvas = Image.new("RGBA", size, (0, 0, 0, 0))
+                    offset = ((size[0] - img.width) // 2, (size[1] - img.height) // 2)
+                    canvas.paste(img, offset, img)
+                    photo = ImageTk.PhotoImage(canvas)
             else:
                 photo = tk.PhotoImage(file=str(icon_path))
+                w, h = photo.width(), photo.height()
+                if w > size[0] or h > size[1]:
+                    factor = max(1, (max(w, h) + min(size) - 1) // min(size))
+                    photo = photo.subsample(factor, factor)
 
             self.icon_cache[cache_key] = photo
             return photo
@@ -434,9 +441,13 @@ class GameLauncher(tk.Tk):
         card.pack(fill="x", expand=True, pady=6, padx=5)
 
         # Icon Display
-        icon_img = self.load_icon_image(game_info["icon"])
+        icon_size = (52, 52)
+        icon_img = self.load_icon_image(game_info["icon"], size=icon_size)
         if icon_img:
-            icon_label = tk.Label(card, image=icon_img, bg="#2b2b3b")
+            icon_label = tk.Label(
+                card, image=icon_img, bg="#2b2b3b",
+                width=icon_size[0], height=icon_size[1]
+            )
             icon_label.pack(side="left", padx=(0, 12))
         else:
             badge = tk.Label(

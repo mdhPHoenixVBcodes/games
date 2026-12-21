@@ -335,6 +335,9 @@ DIAMOND_HORSE_ARMOR = 184
 LEATHER = 185
 LEATHER_HORSE_ARMOR = 186
 BIRCH_SAPLING = 187
+COPPER_DISC = 211
+IRON_DISC = 212
+DIAMOND_DISC = 213
 
 # Tool IDs
 W_PICK = 100; S_PICK = 101; I_PICK = 110
@@ -471,6 +474,9 @@ BLOCK_NAMES = {
     LEATHER: "Leather",
     LEATHER_HORSE_ARMOR: "Leather Horse Armor",
     BIRCH_SAPLING: "Birch Sapling",
+    COPPER_DISC: "Copper Throwing Disc",
+    IRON_DISC: "Iron Throwing Disc",
+    DIAMOND_DISC: "Diamond Throwing Disc",
     WATER_BUCKET: "Water Bucket", ROCKET_LAUNCHER: "Rocket Launcher"
 }
 
@@ -1074,6 +1080,7 @@ class World:
         self.projectiles = [] # ThrownPearl instances
         self.egg_projectiles = [] # EggShot instances
         self.arrows = [] # ArrowShot instances
+        self.disc_projectiles = [] # ThrownDisc instances
         self.rocket_projectiles = [] # RocketShot instances
         self.explosions = []
         self.fishing_hooks = [] # FishingHook instances
@@ -2906,6 +2913,138 @@ class EggShot:
             pygame.draw.ellipse(surface, (240, 235, 220), (dx1 - 4, dy1 - 4, 8, 10))
             break
 
+DISC_TIERS = {
+    COPPER_DISC: {"color": (190, 110, 55), "highlight": (235, 160, 100), "speed": 15.0, "damage": 5},
+    IRON_DISC: {"color": (195, 200, 210), "highlight": (240, 245, 255), "speed": 18.0, "damage": 7},
+    DIAMOND_DISC: {"color": COLOR_DIAMOND, "highlight": (180, 255, 255), "speed": 21.0, "damage": 10},
+}
+
+class ThrownDisc:
+    """Spinning metallic/diamond throwing disc that bounces off blocks and returns like a boomerang."""
+    def __init__(self, owner, x, y, target_x, target_y, disc_type):
+        self.owner = owner
+        self.disc_type = disc_type
+        self.spec = DISC_TIERS[disc_type]
+        self.x = float(x)
+        self.y = float(y)
+        self.prev_x = self.x
+        self.prev_y = self.y
+        dx = target_x - self.x
+        if dx > WORLD_PIXELS / 2:
+            dx -= WORLD_PIXELS
+        elif dx < -WORLD_PIXELS / 2:
+            dx += WORLD_PIXELS
+        dy = target_y - self.y
+        dist = max(0.001, math.hypot(dx, dy))
+        speed = self.spec["speed"]
+        self.vel_x = (dx / dist) * speed
+        self.vel_y = (dy / dist) * speed
+        self.rect = pygame.Rect(int(self.x) - 5, int(self.y) - 5, 10, 10)
+        self.spawn_time = pygame.time.get_ticks()
+        self.angle = 0.0
+        self.returning = False
+        self.hit_mobs = set()
+
+    def _return_to_owner(self):
+        if self.owner is not None:
+            add_item_to_inventory(self.owner, self.disc_type, 1)
+
+    def update(self, world):
+        self.prev_x, self.prev_y = self.x, self.y
+        self.angle += 0.65
+        elapsed = pygame.time.get_ticks() - self.spawn_time
+
+        if not self.returning and elapsed > 450:
+            self.returning = True
+
+        if self.returning and self.owner is not None:
+            dx = self.owner.rect.centerx - self.x
+            if dx > WORLD_PIXELS / 2:
+                dx -= WORLD_PIXELS
+            elif dx < -WORLD_PIXELS / 2:
+                dx += WORLD_PIXELS
+            dy = self.owner.rect.centery - self.y
+            dist = math.hypot(dx, dy)
+            if dist < 24:
+                self._return_to_owner()
+                return True
+            speed = self.spec["speed"]
+            self.vel_x = (dx / dist) * speed
+            self.vel_y = (dy / dist) * speed
+
+        steps = max(1, int(math.ceil(max(abs(self.vel_x), abs(self.vel_y)) / 6.0)))
+        step_x = self.vel_x / steps
+        step_y = self.vel_y / steps
+
+        for _ in range(steps):
+            self.x = (self.x + step_x) % WORLD_PIXELS
+            self.rect.center = (int(self.x), int(self.y))
+            if not self.returning:
+                hitbox_x = self.rect.inflate(4, 4)
+                for block_rect in world.get_surrounding_blocks(hitbox_x):
+                    if hitbox_x.colliderect(block_rect):
+                        self.x = (self.x - step_x) % WORLD_PIXELS
+                        self.vel_x = -self.vel_x
+                        step_x = -step_x
+                        break
+
+            self.y += step_y
+            self.rect.center = (int(self.x), int(self.y))
+            if not self.returning:
+                hitbox_y = self.rect.inflate(4, 4)
+                for block_rect in world.get_surrounding_blocks(hitbox_y):
+                    if hitbox_y.colliderect(block_rect):
+                        self.y -= step_y
+                        self.vel_y = -self.vel_y
+                        step_y = -step_y
+                        break
+
+            hitbox = self.rect.inflate(6, 6)
+            for mob in world.mobs:
+                if id(mob) not in self.hit_mobs and hitbox.colliderect(mob.rect):
+                    self.hit_mobs.add(id(mob))
+                    mob.health -= self.spec["damage"]
+                    mob.hurt_timer = 10
+                    mob.vel_x += 2.5 if self.vel_x > 0 else -2.5
+                    mob.vel_y = min(mob.vel_y, -4)
+                    anger_village_golem_for_villager(world, mob)
+                    if mob.m_type == "iron_golem":
+                        mob.angry = True
+                    if mob.m_type == "enderman":
+                        mob.angry = True
+                        mob.teleport_timer = 0
+                    self.returning = True
+                    break
+
+        if not self.returning:
+            self.vel_y += 0.03
+
+        if self.y < 0 or self.y > WORLD_HEIGHT * TILE_SIZE or elapsed > 5000:
+            self._return_to_owner()
+            return True
+
+        return False
+
+    def draw(self, surface, scroll_x, scroll_y):
+        color = self.spec["color"]
+        highlight = self.spec["highlight"]
+        for offset in [-WORLD_PIXELS, 0, WORLD_PIXELS]:
+            dx0 = self.prev_x - int(scroll_x) + offset
+            dy0 = self.prev_y - int(scroll_y)
+            dx1 = self.rect.centerx - int(scroll_x) + offset
+            dy1 = self.rect.centery - int(scroll_y)
+            if max(dx0, dx1) < -40 or min(dx0, dx1) > SCREEN_WIDTH + 40:
+                continue
+            if max(dy0, dy1) < -40 or min(dy0, dy1) > SCREEN_HEIGHT + 40:
+                continue
+            pygame.draw.line(surface, highlight, (dx0, dy0), (dx1, dy1), 2)
+            pygame.draw.circle(surface, color, (dx1, dy1), 6)
+            pygame.draw.circle(surface, (40, 40, 48), (dx1, dy1), 2)
+            hx = dx1 + int(math.cos(self.angle) * 4)
+            hy = dy1 + int(math.sin(self.angle) * 4)
+            pygame.draw.circle(surface, highlight, (hx, hy), 2)
+            break
+
 class FishingHook:
     def __init__(self, player, x, y, target_x, target_y):
         self.player = player
@@ -3649,6 +3788,13 @@ def draw_block_icon(screen, b_type, x, y, size, font):
         spear_color = (190, 110, 55) if b_type == COPPER_SPEAR else (195, 200, 210)
         pygame.draw.line(screen, (110, 75, 40), (x + 5, y + size - 5), (x + size - 7, y + 7), 3)
         pygame.draw.polygon(screen, spear_color, ((x + size - 5, y + 3), (x + size - 2, y + 13), (x + size - 12, y + 8)))
+    elif b_type in DISC_TIERS:
+        spec = DISC_TIERS[b_type]
+        cx, cy = x + size // 2, y + size // 2
+        r = max(5, size // 2 - 4)
+        pygame.draw.circle(screen, spec["color"], (cx, cy), r)
+        pygame.draw.circle(screen, spec["highlight"], (cx, cy), r, 2)
+        pygame.draw.circle(screen, (40, 40, 48), (cx, cy), max(2, r // 3))
     elif b_type == LEATHER:
         pygame.draw.polygon(screen, (155, 105, 55), ((x + 5, y + 6), (x + size - 5, y + 4), (x + size - 4, y + size - 7), (x + 7, y + size - 4)))
         pygame.draw.line(screen, (195, 145, 85), (x + 8, y + size // 2), (x + size - 8, y + size // 2 - 2), 2)
@@ -4216,6 +4362,9 @@ def update_crafting(player):
     # Spears use a diagonal pair of sticks with the material at the top end.
     match([N,N,COPPER_INGOT, N,T,N, T,N,N], {"type": COPPER_SPEAR, "count": 1, "durability": 180})
     match([N,N,I, N,T,N, T,N,N], {"type": IRON_SPEAR, "count": 1, "durability": 250})
+    # Throwing Discs use a 4-material ring and craft 1 disc.
+    for mat, disc_type in ((COPPER_INGOT, COPPER_DISC), (I, IRON_DISC), (D, DIAMOND_DISC)):
+        match([N,mat,N, mat,N,mat, N,mat,N], {"type": disc_type, "count": 1})
     # Leather horse armor uses an H, leaving the top and bottom center slots empty.
     match([LEATHER,N,LEATHER, LEATHER,LEATHER,LEATHER, LEATHER,N,LEATHER], {"type": LEATHER_HORSE_ARMOR, "count": 1})
     # Hoes
@@ -4334,6 +4483,9 @@ for material, pick, axe, shovel, sword, hoe in (
 RECIPE_BOOK_ENTRIES.extend((
         (COPPER_SPEAR, 1, "1 Copper Ingot + 2 Sticks, diagonal", "3x3"),
         (IRON_SPEAR, 1, "1 Iron Ingot + 2 Sticks, diagonal", "3x3"),
+        (COPPER_DISC, 1, "4 Copper Ingots, ring", "3x3"),
+        (IRON_DISC, 1, "4 Iron Ingots, ring", "3x3"),
+        (DIAMOND_DISC, 1, "4 Diamonds, ring", "3x3"),
         (LEATHER_HORSE_ARMOR, 1, "7 Leather, H pattern", "3x3"),
 ))
 
@@ -5988,6 +6140,18 @@ def main():
                     player.inventory[player.selected_slot] = None
                 player.last_action_time = now
                 action_taken = True
+            elif not action_taken and slot and slot["type"] in DISC_TIERS:
+                mx, my = logical_mouse_pos(display_surface)
+                target_x = (scroll_x + mx) % WORLD_PIXELS
+                target_y = max(0, min(WORLD_HEIGHT * TILE_SIZE - 1, int(scroll_y + my)))
+                start_x = (player.rect.centerx + (player.direction * 14)) % WORLD_PIXELS
+                start_y = player.rect.centery - 4
+                world.disc_projectiles.append(ThrownDisc(player, start_x, start_y, target_x, target_y, slot["type"]))
+                slot["count"] -= 1
+                if slot["count"] <= 0:
+                    player.inventory[player.selected_slot] = None
+                player.last_action_time = now
+                action_taken = True
             elif not action_taken and slot and slot["type"] == BOW:
                 mx, my = logical_mouse_pos(display_surface)
                 target_x = (scroll_x + mx) % WORLD_PIXELS
@@ -6560,6 +6724,13 @@ def main():
                 world.arrows.remove(arrow)
             else:
                 arrow.draw(screen, scroll_x, scroll_y)
+
+        # Update and Draw Throwing Discs
+        for disc in world.disc_projectiles[:]:
+            if disc.update(world):
+                world.disc_projectiles.remove(disc)
+            else:
+                disc.draw(screen, scroll_x, scroll_y)
 
         for rocket in world.rocket_projectiles[:]:
             if rocket.update(world):

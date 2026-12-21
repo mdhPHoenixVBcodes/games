@@ -173,6 +173,8 @@ load_plates = []
 rotating_symbols = []
 player_last_on_save = False
 player_last_on_load = False
+gp_lt_place_latched = False
+gp_rt_break_latched = False
 
 # --- Physics Constants ---
 selected_block_type = 1
@@ -217,16 +219,15 @@ shop_ui_elements = []
 
 PART_DATA = {
     1: {'name': 'Base Block', 'color': color.white, 'weight': 5, 'inventory': 10, 'model': 'cube', 'scale': (1, 1, 1), 'rot': (0, 0, 0)},
-    2: {'name': 'Wheel', 'color': color.black, 'weight': 4, 'inventory': 4, 'model': 'cube', 'scale': (0.8, 0.8, 0.3), 'rot': (0, 0, 0)}, 
-    3: {'name': 'Suspension', 'color': color.green, 'weight': 3, 'inventory': 4, 'model': 'cube', 'scale': (0.3, 0.3, 1), 'rot': (0, 0, 0)}, 
-    4: {'name': 'Engine', 'color': color.red, 'weight': 15, 'inventory': 1, 'model': 'cube', 'scale': (1, 1, 1), 'rot': (0, 0, 0)},
-    5: {'name': 'Driver Seat', 'color': color.azure, 'weight': 4, 'inventory': 1, 'model': 'cube', 'scale': (1, 0.5, 1), 'rot': (0, 0, 0)}, 
-    6: {'name': 'Fuel Tank', 'color': color.orange, 'weight': 10, 'inventory': 2, 'model': 'cube', 'scale': (1, 1, 1), 'rot': (0, 0, 0)},
-    7: {'name': 'Thruster', 'color': color.magenta, 'weight': 6, 'inventory': 0, 'model': 'cube', 'scale': (0.8, 0.8, 0.8), 'rot': (0, 0, 0)},
+    2: {'name': 'Wheel', 'color': color.white, 'weight': 4, 'inventory': 4, 'model': 'racing_tire.obj', 'scale': (1, 1, 1), 'rot': (90, 0, 0)}, 
+    3: {'name': 'Suspension', 'color': color.white, 'weight': 3, 'inventory': 4, 'model': 'suspension.obj', 'scale': (1, 1, 1), 'rot': (0, 0, 0)}, 
+    4: {'name': 'Engine', 'color': color.white, 'weight': 15, 'inventory': 1, 'model': 'v8_engine.obj', 'scale': (0.9, 0.9, 0.9), 'rot': (0, 0, 0), 'pos': (3, -20, 0) },
+    5: {'name': 'Driver Seat', 'color': color.white, 'weight': 4, 'inventory': 1, 'model': 'driver_seat.obj', 'scale': (1, 1, 1), 'rot': (0, 0, 0), 'pos': (-19, -40, 0)}, 
+    6: {'name': 'Fuel Tank', 'color': color.white, 'weight': 10, 'inventory': 2, 'model': 'fuel_tank.obj', 'scale': (1, 1, 1), 'rot': (0, 0, 0)},
+    7: {'name': 'Thruster', 'color': color.white, 'weight': 6, 'inventory': 0, 'model': 'thruster.obj', 'scale': (1, 1, 1), 'rot': (0, 0, 0)},
     8: {'name': 'Scaffolding', 'color': color.gray, 'weight': 0.1, 'inventory': 50, 'model': 'cube', 'scale': (1, 1, 1), 'rot': (0, 0, 0)},
-    9: {'name': 'Aerodynamic Wing', 'color': color.cyan, 'weight': 2, 'inventory': 4, 'model': 'cube', 'scale': (1, 0.3, 1), 'rot': (0, 0, 0)},
-
-
+    9: {'name': 'Aerodynamic Wing', 'color': color.white, 'weight': 2, 'inventory': 4, 'model': 'wing_end.obj', 'scale': (1, 1, 1), 'rot': (0, 0, 0)},
+    8: {'name': 'Aerodynamic Wing Middle', 'color': color.white, 'weight': 2, 'inventory': 0, 'model': 'wing_middle.obj', 'scale': (1, 1, 1), 'rot': (0, 0, 0)}
 }
 
 garage_centers = [
@@ -471,9 +472,58 @@ warning_text = Text(text="", position=(0, 0.2), scale=2, color=color.red, origin
 fuel_text = Text(text="", position=(0, -0.32), scale=2, color=color.orange, origin=(0,0))
 speedometer = Text(text="", position=(0, -0.4), scale=2, color=color.yellow, origin=(0,0))
 
-speedo_bg = Entity(parent=camera.ui, model='circle', color=color.rgba(10, 10, 10, 200), scale=0.25, position=(0.7, -0.35))
-speedo_needle = Entity(parent=speedo_bg, model='quad', color=color.red, scale=(0.03, 0.45), origin=(0, -0.5), position=(0, 0, -0.1), rotation_z=135)
-speedo_center_pin = Entity(parent=speedo_bg, model='circle', color=color.red, scale=0.1, position=(0, 0, -0.1))
+speedo_min_angle = -120
+speedo_max_angle = 120
+speedo_radius = 0.14
+
+speedo_bg = Entity(
+    parent=camera.ui,
+    model=Circle(resolution=32),
+    scale=speedo_radius * 2,
+    position=(0.68, -0.35),
+    color=color.gray,
+    enabled=False
+)
+
+# Unnumbered dot divisions from 0% (left) to 100% (right)
+speedo_dots = []
+dot_count = 9
+for i in range(dot_count):
+    t = i / (dot_count - 1)
+    angle_deg = lerp(speedo_min_angle, speedo_max_angle, t)
+    angle_rad = math.radians(angle_deg + 90)
+    dot_r = speedo_radius * 0.42
+    is_major = (i % 2 == 0)
+    is_redline = (i >= dot_count - 2)
+    dot = Entity(
+        parent=speedo_bg,
+        model=Circle(resolution=12),
+        scale=0.075 if is_major else 0.045,
+        position=(math.cos(angle_rad) * dot_r, math.sin(angle_rad) * dot_r, -0.01),
+        color=color.red if is_redline else color.white
+    )
+    speedo_dots.append(dot)
+
+# Pivot centered on the dial so the needle sweeps cleanly across the dots
+speedo_needle_pivot = Entity(
+    parent=speedo_bg,
+    rotation_z=speedo_min_angle,
+    z=-0.02
+)
+speedo_needle = Entity(
+    parent=speedo_needle_pivot,
+    model='quad',
+    scale=(0.025, 0.38),
+    y=0.17,
+    color=color.orange
+)
+speedo_center_pin = Entity(
+    parent=speedo_bg,
+    model=Circle(resolution=16),
+    scale=0.09,
+    z=-0.03,
+    color=color.light_gray
+)
 
 def toggle_shop():
     global shop_ui_open
@@ -680,9 +730,18 @@ def input(key):
         selected_block_type = val
         warning_text.text = ""  # Clear any active inventory warning on tool switch
         update_hotbar_ui()
+
+    if key in ('gamepad left shoulder', 'gamepad right shoulder'):
+        available_parts = [part_id for part_id in PART_DATA if part_id != 7 or unlimited_parts]
+        if available_parts:
+            current_index = available_parts.index(selected_block_type) if selected_block_type in available_parts else 0
+            direction = 1 if key == 'gamepad right shoulder' else -1
+            selected_block_type = available_parts[(current_index + direction) % len(available_parts)]
+            warning_text.text = ""
+            update_hotbar_ui()
         
     if is_driving:
-        if (key == 'space' or key == 'gamepad a') and vehicle_y_velocity == 0:
+        if (key == 'space' or key == 'gamepad y') and vehicle_y_velocity == 0:
             vehicle_y_velocity = 9.0
             vehicle_parent.y += 5
         if key == 'right mouse down':
@@ -693,12 +752,26 @@ def input(key):
             mouse_brake = True
         if key == 'left mouse up':
             mouse_brake = False
-    elif not is_driving and mouse.locked: 
+    elif not is_driving:
+        if key == 'gamepad y':
+            player.jump()
+        if key == 'gamepad b':
+            target = mouse.hovered_entity
+            if target is None:
+                target_ray = raycast(camera.world_position, camera.forward, distance=500)
+                if target_ray.hit:
+                    target = target_ray.entity
+            if target is not None and hasattr(target, 'part_id') and target.part_id == 5:
+                enter_vehicle(target)
+                return
+
+    if not is_driving and mouse.locked:
         if key == 'right mouse down' and mouse.hovered_entity:
             if hasattr(mouse.hovered_entity, 'part_id') and mouse.hovered_entity.part_id == 5:
                 enter_vehicle(mouse.hovered_entity)
                 return 
 
+        if key == 'gamepad lt place' or (key == 'right mouse down' and mouse.hovered_entity):
             build_pos, custom_rotation, is_valid = get_build_pos_rot()
             if build_pos:
                 if not unlimited_parts and PART_DATA[selected_block_type]['inventory'] <= 0:
@@ -713,31 +786,36 @@ def input(key):
                     warning_text.text = ""  # Clear warning on successful place
                     send_net_msg("place", {"pos": [build_pos.x, build_pos.y, build_pos.z], "rot": list(custom_rotation), "part_id": selected_block_type})
                 
-        if key == 'left mouse down' and mouse.hovered_entity:
-            if hasattr(mouse.hovered_entity, 'part_id'):
-                pos = mouse.hovered_entity.position
+        if key in ('left mouse down', 'gamepad rt break'):
+            break_target = mouse.hovered_entity
+            if key == 'gamepad rt break':
+                break_ray = raycast(camera.world_position, camera.forward, distance=500)
+                if break_ray.hit:
+                    break_target = break_ray.entity
+            if hasattr(break_target, 'part_id'):
+                pos = break_target.position
                 coord_key = (round(pos.x,2), round(pos.y,2), round(pos.z,2))
                 
                 send_net_msg("break", {"pos": [pos.x, pos.y, pos.z]})
-                if mouse.hovered_entity in car_parts:
-                    car_parts.remove(mouse.hovered_entity)
+                if break_target in car_parts:
+                    car_parts.remove(break_target)
                     # Return broken block back to the user's inventory
-                    part_id = mouse.hovered_entity.part_id
+                    part_id = break_target.part_id
                     if not unlimited_parts:
                         PART_DATA[part_id]['inventory'] += 1
                     update_hotbar_ui()
                     warning_text.text = ""  # Clear any active inventory warning
-                destroy(mouse.hovered_entity)
+                destroy(break_target)
                 if coord_key in remote_blocks: del remote_blocks[coord_key]
 
-    if key == 'e' and is_driving:
+    if (key == 'e' or key == 'gamepad b') and is_driving:
         exit_vehicle()
     
-    if (key == 'shift' or key == 'gamepad b') and is_driving:
+    if (key == 'shift' or key == 'gamepad a') and is_driving:
         global is_drifting
         is_drifting = True
     
-    if (key == 'shift up' or key == 'gamepad b up') and is_driving:
+    if (key == 'shift up' or key == 'gamepad a up') and is_driving:
         is_drifting = False
 
 def enter_vehicle(seat_entity):
@@ -895,7 +973,68 @@ def update():
     global current_lap, total_laps, checkpoints_hit, lap_start_time, best_lap_time, current_lap_time, race_finished, checkpoint_entities
     global lap_text, lap_time_text, best_lap_text, race_status_text
     global checkpoint_hit_times, checkpoints_rendered, next_checkpoint_to_render
-    global player_money, shop_ui_open, race_countdown
+    global player_money, shop_ui_open, race_countdown, gp_lt_place_latched, gp_rt_break_latched
+
+    gp_move_x = held_keys.get('gamepad left stick x', 0)
+    gp_move_y = held_keys.get('gamepad left stick y', 0)
+    gp_camera_x = held_keys.get('gamepad right stick x', 0)
+    gp_camera_y = held_keys.get('gamepad right stick y', 0)
+
+    if not is_driving:
+        if abs(gp_move_x) < 0.15:
+            gp_move_x = 0
+        if abs(gp_move_y) < 0.15:
+            gp_move_y = 0
+        if abs(gp_camera_x) < 0.15:
+            gp_camera_x = 0
+        if abs(gp_camera_y) < 0.15:
+            gp_camera_y = 0
+
+        if gp_camera_x or gp_camera_y:
+            player.rotation_y += gp_camera_x * 100 * time.dt
+            player.camera_pivot.rotation_x -= gp_camera_y * 100 * time.dt
+            player.camera_pivot.rotation_x = clamp(player.camera_pivot.rotation_x, -90, 90)
+
+        if gp_move_x or gp_move_y:
+            move_direction = (
+                player.forward * gp_move_y
+                + player.right * gp_move_x
+            ).normalized()
+            move_amount = move_direction * time.dt * player.speed
+            feet_ray = raycast(
+                player.position + Vec3(0, 0.5, 0),
+                move_direction,
+                traverse_target=scene,
+                ignore=[player],
+                distance=0.5,
+                debug=False
+            )
+            head_ray = raycast(
+                player.position + Vec3(0, player.height - 0.1, 0),
+                move_direction,
+                traverse_target=scene,
+                ignore=[player],
+                distance=0.5,
+                debug=False
+            )
+            if not feet_ray.hit and not head_ray.hit:
+                player.position += move_amount
+
+    lt_value = held_keys.get('gamepad left trigger', 0)
+    if not is_driving and mouse.locked and lt_value > 0.15:
+        if not gp_lt_place_latched:
+            gp_lt_place_latched = True
+            input('gamepad lt place')
+    else:
+        gp_lt_place_latched = False
+
+    rt_value = held_keys.get('gamepad right trigger', 0)
+    if not is_driving and mouse.locked and rt_value > 0.15:
+        if not gp_rt_break_latched:
+            gp_rt_break_latched = True
+            input('gamepad rt break')
+    else:
+        gp_rt_break_latched = False
     
     # --- Race Countdown Handler ---
     if race_countdown > -1.0:
@@ -1054,7 +1193,9 @@ def update():
             hologram.color = PART_DATA[selected_block_type]['color'] if is_valid else color.red
             hologram.alpha = 0.5
         else: hologram.enabled = False
-    else: hologram.enabled = False
+    else:
+        hologram.enabled = False
+        speedo_bg.enabled = False
     
     if is_driving:
         if race_countdown > 0.0:
@@ -1084,7 +1225,7 @@ def update():
                     part.color = color.orange
                     part.scale = Vec3(0.9, 0.9, 0.9) if time.time() % 0.2 > 0.1 else Vec3(0.8, 0.8, 0.8)
                 else:
-                    part.color = color.magenta
+                    part.color = color.white
                     part.scale = Vec3(0.8, 0.8, 0.8)
 
         ray = raycast(vehicle_parent.world_position + Vec3(0, 1, 0), Vec3(0, -1, 0), ignore=car_parts, distance=200)
@@ -1120,9 +1261,9 @@ def update():
             vehicle_parent.y += vehicle_y_velocity * time.dt
 
         # Input and Fuel Management
+        temp_max_speed = max_speed
         if current_fuel > 0:
             thrust_accel = 0.0
-            temp_max_speed = max_speed
             if is_ctrl_held and total_thrusters > 0:
                 thrust_accel = total_thrusters * 40.0
                 temp_max_speed += total_thrusters * 15.0
@@ -1130,9 +1271,6 @@ def update():
             # Gamepad analog triggers / stick y (combined with keyboard)
             gp_accel  = held_keys.get('gamepad right trigger', 0)
             gp_brake  = held_keys.get('gamepad left trigger', 0)
-            gp_stick_y = held_keys.get('gamepad left stick y', 0)
-            if gp_stick_y >  0.15: gp_accel = max(gp_accel,  gp_stick_y)
-            elif gp_stick_y < -0.15: gp_brake = max(gp_brake, -gp_stick_y)
 
             is_accel = held_keys['w'] or mouse_accelerate or gp_accel > 0.15
             is_brake = held_keys['s'] or mouse_brake or gp_brake > 0.15
@@ -1201,11 +1339,11 @@ def update():
         speedometer.text = f"SPEED: {int(abs(current_speed * 4.2))} km/h{drift_indicator}"
         fuel_text.text = f"FUEL: {int(current_fuel)}/{int(max_fuel)} L"
         
-        # Prevent max_speed from being 0 to avoid division errors
-        safe_max = max_speed if max_speed > 0 else 1 
-        display_speed = min(abs(current_speed), safe_max)
-        speed_percent = display_speed / safe_max
-        speedo_needle.rotation_z = 135 - (speed_percent * 270)
+        speedo_bg.enabled = True
+        safe_max = max(active_max_speed, 0.001)
+        ratio = clamp(abs(current_speed) / safe_max, 0.0, 1.0)
+        target_angle = lerp(speedo_min_angle, speedo_max_angle, ratio)
+        speedo_needle_pivot.rotation_z = lerp(speedo_needle_pivot.rotation_z, target_angle, time.dt * 12)
 
         ideal_cam_pos = vehicle_parent.position - (vehicle_parent.forward * 12) + Vec3(0, 4, 0)
         camera.position = lerp(camera.position, ideal_cam_pos, time.dt * 7)
@@ -1342,7 +1480,7 @@ def update():
     # --- Pressure Plate Step Detection (on-foot only) ---
     if not is_driving:
         px, pz = player.x, player.z
-        on_save = any(abs(px - sp.x) < 1.8 and abs(pz - pz) < 1.8 for sp in save_plates)
+        on_save = any(abs(px - sp.x) < 1.8 and abs(pz - sp.z) < 1.8 for sp in save_plates)
         on_load = any(abs(px - lp.x) < 1.8 and abs(pz - lp.z) < 1.8 for lp in load_plates)
         if on_save and not player_last_on_save:
             save_vehicle_design()

@@ -438,11 +438,9 @@ class ArcherCompanion(Entity):
     def perform_dash(self):
         self.dash_cooldown = self.dash_max_cooldown
         self.is_dashing = True
-        dash_dir = self.forward * (held_keys['w'] - held_keys['s']) + self.right * (held_keys['d'] - held_keys['a'])
+        dash_dir = state.get_movement_direction(self)
         if dash_dir.length() <= 0.001:
             dash_dir = self.forward
-        else:
-            dash_dir = dash_dir.normalized()
 
         self.animate_position(self.position + dash_dir * 8, duration=self.dash_duration, curve=curve.out_expo)
         invoke(setattr, self, 'is_dashing', False, delay=self.dash_duration)
@@ -475,13 +473,13 @@ class ArcherCompanion(Entity):
 
             current_speed = self.speed
             target_fov = 90
-            if held_keys['left control']:
+            if held_keys['left control'] or state.sprint_toggled:
                 current_speed *= 1.6
                 target_fov = 110
             camera.fov = lerp(camera.fov, target_fov, 5 * time.dt)
 
             if not self.is_dashing:
-                direction = self.forward * (held_keys['w'] - held_keys['s']) + self.right * (held_keys['d'] - held_keys['a'])
+                direction = state.get_movement_direction(self)
                 self.position += direction * current_speed * time.dt
 
             previous_position = self.position
@@ -495,13 +493,14 @@ class ArcherCompanion(Entity):
             self.snap_to_ground()
 
             self.rotation_y += mouse.velocity[0] * 150
+            state.update_gamepad_camera(self)
             camera.rotation_x = clamp(camera.rotation_x - mouse.velocity[1] * 150, -25, 45)
 
-            if held_keys['space'] and self.grounded:
+            if (held_keys['space'] or held_keys['gamepad a']) and self.grounded:
                 self.y_velocity = self.jump_force
             if (held_keys['left shift'] or held_keys['shift']) and self.dash_cooldown <= 0:
                 self.perform_dash()
-            if held_keys['right mouse'] and self.attack_cooldown <= 0:
+            if (held_keys['right mouse'] or held_keys.get('gamepad right trigger', 0) > 0.5 or held_keys.get('gamepad left trigger', 0) > 0.5) and self.attack_cooldown <= 0:
                 self.shoot_arrow()
             return
 
@@ -575,13 +574,11 @@ class DroneCompanion(Entity):
         return False
 
     def perform_dash(self):
-        self.dash_cooldown = self.dash_duration
+        self.dash_cooldown = 0.8
         self.is_dashing = True
-        dash_dir = self.forward * (held_keys['w'] - held_keys['s']) + self.right * (held_keys['d'] - held_keys['a'])
+        dash_dir = state.get_movement_direction(self)
         if dash_dir.length() <= 0.001:
             dash_dir = self.forward
-        else:
-            dash_dir = dash_dir.normalized()
 
         self.animate_position(self.position + dash_dir * 8, duration=self.dash_duration, curve=curve.out_expo)
         invoke(setattr, self, 'is_dashing', False, delay=self.dash_duration)
@@ -602,17 +599,17 @@ class DroneCompanion(Entity):
 
             current_speed = self.speed
             target_fov = 90
-            if held_keys['left control']:
+            if held_keys['left control'] or state.sprint_toggled:
                 current_speed *= 1.6
                 target_fov = 110
             camera.fov = lerp(camera.fov, target_fov, 5 * time.dt)
 
             if not self.is_dashing:
-                direction = self.forward * (held_keys['w'] - held_keys['s']) + self.right * (held_keys['d'] - held_keys['a'])
+                direction = state.get_movement_direction(self)
                 self.position += direction * current_speed * time.dt
 
             vertical_direction = 0
-            if held_keys['space']:
+            if held_keys['space'] or held_keys['gamepad a']:
                 vertical_direction += 1
             if held_keys['left shift'] or held_keys['shift']:
                 vertical_direction -= 1
@@ -627,9 +624,10 @@ class DroneCompanion(Entity):
             self.grounded = False
 
             self.rotation_y += mouse.velocity[0] * 150
+            state.update_gamepad_camera(self)
             camera.rotation_x = clamp(camera.rotation_x - mouse.velocity[1] * 150, -25, 45)
 
-            if held_keys['right mouse'] and self.attack_cooldown <= 0:
+            if (held_keys['right mouse'] or held_keys.get('gamepad right trigger', 0) > 0.5) and self.attack_cooldown <= 0:
                 self.attack_cooldown = 0.5
                 spawn_pos = self.position + (0, 1.2, 0) + self.forward * 1.5
                 ray = raycast(camera.world_position, camera.forward, distance=500, ignore=(self,))
@@ -741,17 +739,26 @@ class SoldierCompanion(Entity):
         else:
             self.attack_cooldown = 0.2
 
+    def perform_dash(self):
+        if self.dash_cooldown > 0 or state.control_mode != 'soldier':
+            return
+        self.dash_cooldown = 0.8
+        self.is_dashing = True
+        dash_dir = state.get_movement_direction(self)
+        if dash_dir.length() <= 0.001:
+            dash_dir = self.forward
+        self.animate_position(self.position + dash_dir * 8, duration=0.15, curve=curve.out_expo)
+        invoke(setattr, self, 'is_dashing', False, delay=0.15)
+
     def start_special_attack(self):
         if self.special_cooldown > 0 or state.control_mode != 'soldier':
             return
         self.special_cooldown = self.special_max_cooldown
         self.attack_cooldown = max(self.attack_cooldown, 0.1)
 
-        dash_dir = self.forward * (held_keys['w'] - held_keys['s']) + self.right * (held_keys['d'] - held_keys['a'])
+        dash_dir = state.get_movement_direction(self)
         if dash_dir.length() <= 0.001:
             dash_dir = self.forward
-        else:
-            dash_dir = dash_dir.normalized()
 
         self.is_dashing = True
         dash_target = self.position + dash_dir * 9.5
@@ -799,13 +806,13 @@ class SoldierCompanion(Entity):
 
             current_speed = self.speed
             target_fov = 90
-            if held_keys['left control']:
+            if held_keys['left control'] or state.sprint_toggled:
                 current_speed *= 1.55
                 target_fov = 108
             camera.fov = lerp(camera.fov, target_fov, 5 * time.dt)
 
             if not self.is_dashing:
-                direction = self.forward * (held_keys['w'] - held_keys['s']) + self.right * (held_keys['d'] - held_keys['a'])
+                direction = state.get_movement_direction(self)
                 self.position += direction * current_speed * time.dt
 
             previous_position = self.position
@@ -819,21 +826,14 @@ class SoldierCompanion(Entity):
             self.snap_to_ground()
 
             self.rotation_y += mouse.velocity[0] * 150
+            state.update_gamepad_camera(self)
             camera.rotation_x = clamp(camera.rotation_x - mouse.velocity[1] * 150, -25, 45)
 
-            if held_keys['space'] and self.grounded:
+            if (held_keys['space'] or held_keys['gamepad a']) and self.grounded:
                 self.y_velocity = self.jump_force
             if (held_keys['left shift'] or held_keys['shift']) and self.dash_cooldown <= 0:
-                self.dash_cooldown = 0.8
-                self.is_dashing = True
-                dash_dir = self.forward * (held_keys['w'] - held_keys['s']) + self.right * (held_keys['d'] - held_keys['a'])
-                if dash_dir.length() <= 0.001:
-                    dash_dir = self.forward
-                else:
-                    dash_dir = dash_dir.normalized()
-                self.animate_position(self.position + dash_dir * 8, duration=0.15, curve=curve.out_expo)
-                invoke(setattr, self, 'is_dashing', False, delay=0.15)
-            if held_keys['right mouse'] and self.attack_cooldown <= 0:
+                self.perform_dash()
+            if (held_keys['right mouse'] or held_keys.get('gamepad left trigger', 0) > 0.5) and self.attack_cooldown <= 0:
                 self.attack_cooldown = 0.45
                 spawn_pos = self.position + (0, 1.2, 0) + self.forward * 1.4
                 ray = raycast(camera.world_position, camera.forward, distance=500, ignore=(self,))
@@ -843,7 +843,7 @@ class SoldierCompanion(Entity):
                     target_point = camera.world_position + (camera.forward * 500)
                 shot_direction = (target_point - spawn_pos).normalized()
                 Arrow(position=spawn_pos, rotation=self.rotation, direction=shot_direction, damage=12)
-            if held_keys['left mouse'] and self.attack_cooldown <= 0:
+            if (held_keys['left mouse'] or held_keys.get('gamepad right trigger', 0) > 0.5) and self.attack_cooldown <= 0:
                 self.perform_melee_attack()
             return
 
@@ -1203,7 +1203,7 @@ class PauseHandler(Entity):
         self.quit_btn.on_click = application.quit
 
     def input(self, key):
-        if key == 'escape' or key == 'p' or key == '0':
+        if key in ('escape', 'p', '0', 'gamepad start'):
             self.toggle_pause()
 
     def toggle_pause(self):

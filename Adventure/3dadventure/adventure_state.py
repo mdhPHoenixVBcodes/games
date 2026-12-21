@@ -1,5 +1,5 @@
 from panda3d.core import loadPrcFileData, Filename
-from ursina import Ursina, Entity, color, destroy, distance, window, camera, mouse, invoke
+from ursina import Ursina, Entity, Vec3, color, destroy, distance, window, camera, mouse, invoke, held_keys, time, clamp
 from pathlib import Path
 import os
 
@@ -19,12 +19,33 @@ drone_companion = None
 soldier_companion = None
 scientist_npc = None
 control_mode = 'player'
+sprint_toggled = False
 
 enemies = []
 cannons = []
 cannon_spheres = []
 level_6_pillars = []
 level_6_sphere_drop = None
+
+
+def get_movement_direction(actor):
+    move_x = held_keys['d'] - held_keys['a'] + held_keys.get('gamepad left stick x', 0)
+    move_z = held_keys['w'] - held_keys['s'] + held_keys.get('gamepad left stick y', 0)
+    move_x = 0 if abs(move_x) < 0.15 else clamp(move_x, -1, 1)
+    move_z = 0 if abs(move_z) < 0.15 else clamp(move_z, -1, 1)
+    direction = actor.right * move_x + actor.forward * move_z
+    return direction.normalized() if direction.length() > 0.001 else Vec3(0, 0, 0)
+
+
+def update_gamepad_camera(actor):
+    look_x = held_keys.get('gamepad right stick x', 0)
+    look_y = held_keys.get('gamepad right stick y', 0)
+    if abs(look_x) < 0.15:
+        look_x = 0
+    if abs(look_y) < 0.15:
+        look_y = 0
+    actor.rotation_y += look_x * 150 * time.dt
+    camera.rotation_x = clamp(camera.rotation_x - look_y * 100 * time.dt, -25, 45)
 
 
 def get_active_party_targets():

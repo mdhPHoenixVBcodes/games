@@ -1517,7 +1517,7 @@ class ThirdPersonPlayer(Entity):
         # Sprinting and FOV
         current_speed = self.speed
         target_fov = 90
-        if not companion_controlled and held_keys['left control']:
+        if not companion_controlled and (held_keys['left control'] or state.sprint_toggled):
             current_speed *= 1.6
             target_fov = 110
         
@@ -1532,7 +1532,7 @@ class ThirdPersonPlayer(Entity):
                 self.look_at_2d(controlled_companion, 'y')
                 self.position += to_follow.normalized() * (self.speed * 0.9) * time.dt
         elif not self.is_dashing:
-            direction = self.forward * (held_keys['w'] - held_keys['s']) + self.right * (held_keys['d'] - held_keys['a'])
+            direction = state.get_movement_direction(self)
             self.position += direction * current_speed * time.dt
         if self.spawn_point == (4000, 2, 2230) or self.level_6_portal_open:
             state.resolve_level_6_pillar_collision(self, previous_position)
@@ -1551,12 +1551,13 @@ class ThirdPersonPlayer(Entity):
 
         if not companion_controlled:
             self.rotation_y += mouse.velocity[0] * 150
+            state.update_gamepad_camera(self)
             if self.level_5_cleared:
                 camera.rotation_x = clamp(camera.rotation_x - mouse.velocity[1] * 150, -25, 45)
             else:
                 camera.rotation_x = 15
 
-            if held_keys['space'] and self.grounded:
+            if (held_keys['space'] or held_keys['gamepad a']) and self.grounded:
                 self.y_velocity = self.jump_force
             if self.dash_cooldown > 0:
                 self.dash_cooldown -= time.dt
@@ -1565,8 +1566,10 @@ class ThirdPersonPlayer(Entity):
 
             if self.attack_cooldown > 0:
                 self.attack_cooldown -= time.dt
-            elif held_keys['left mouse']:
+            elif held_keys['left mouse'] or held_keys.get('gamepad right trigger', 0) > 0.5:
                 self.perform_attack()
+            if self.has_bow and held_keys.get('gamepad left trigger', 0) > 0.5 and self.attack_cooldown <= 0:
+                self.shoot_arrow()
         else:
             self.attack_cooldown = max(0, self.attack_cooldown - time.dt)
 
@@ -1746,11 +1749,9 @@ class ThirdPersonPlayer(Entity):
     def perform_dash(self):
         self.dash_cooldown = self.dash_max_cooldown
         self.is_dashing = True
-        dash_dir = self.forward * (held_keys['w'] - held_keys['s']) + self.right * (held_keys['d'] - held_keys['a'])
+        dash_dir = state.get_movement_direction(self)
         if dash_dir.length() <= 0.001:
             dash_dir = self.forward
-        else:
-            dash_dir = dash_dir.normalized()
             
         self.animate_position(self.position + dash_dir * 8, duration=self.dash_duration, curve=curve.out_expo)
         self.color = color.white
@@ -2329,6 +2330,20 @@ class ThirdPersonPlayer(Entity):
             self.save_game()
         elif key == '9':
             self.load_game()
+        elif key == 'gamepad dpad up':
+            self.save_game()
+        elif key == 'gamepad dpad right':
+            self.load_game()
+        elif key == 'gamepad x':
+            if not self.is_teleporting:
+                active_actor = self
+                if state.control_mode == 'archer' and state.archer_companion is not None:
+                    active_actor = state.archer_companion
+                elif state.control_mode == 'drone' and state.drone_companion is not None:
+                    active_actor = state.drone_companion
+                elif state.control_mode == 'soldier' and state.soldier_companion is not None:
+                    active_actor = state.soldier_companion
+                state.handle_story_interaction(active_actor)
         elif key == 'l':
             if self.teammate_unlocked and state.archer_companion is not None and getattr(state.archer_companion, 'hp', 0) > 0:
                 state.set_control_mode('archer' if state.control_mode != 'archer' else 'player')
@@ -2341,6 +2356,51 @@ class ThirdPersonPlayer(Entity):
         elif key == '5':
             if state.control_mode == 'soldier' and self.soldier_teammate_unlocked and state.soldier_companion is not None and getattr(state.soldier_companion, 'hp', 0) > 0:
                 state.soldier_companion.start_special_attack()
+        elif key == 'gamepad left stick':
+            state.sprint_toggled = not state.sprint_toggled
+        elif key == 'gamepad right stick':
+            available_modes = ['player']
+            if self.teammate_unlocked and state.archer_companion is not None and getattr(state.archer_companion, 'hp', 0) > 0:
+                available_modes.append('archer')
+            if self.drone_teammate_unlocked and state.drone_companion is not None and getattr(state.drone_companion, 'hp', 0) > 0:
+                available_modes.append('drone')
+            if self.soldier_teammate_unlocked and state.soldier_companion is not None and getattr(state.soldier_companion, 'hp', 0) > 0:
+                available_modes.append('soldier')
+            next_index = (available_modes.index(state.control_mode) + 1) % len(available_modes)
+            state.set_control_mode(available_modes[next_index])
+        elif key == 'gamepad a':
+            if state.control_mode == 'player':
+                if self.grounded:
+                    self.y_velocity = self.jump_force
+            elif state.control_mode == 'archer' and state.archer_companion is not None:
+                if state.archer_companion.grounded:
+                    state.archer_companion.y_velocity = state.archer_companion.jump_force
+            elif state.control_mode == 'soldier' and state.soldier_companion is not None:
+                if state.soldier_companion.grounded:
+                    state.soldier_companion.y_velocity = state.soldier_companion.jump_force
+        elif key == 'gamepad b':
+            if state.control_mode == 'player' and self.dash_cooldown <= 0:
+                self.perform_dash()
+            elif state.control_mode == 'archer' and state.archer_companion is not None and state.archer_companion.dash_cooldown <= 0:
+                state.archer_companion.perform_dash()
+            elif state.control_mode == 'drone' and state.drone_companion is not None and state.drone_companion.dash_cooldown <= 0:
+                state.drone_companion.perform_dash()
+            elif state.control_mode == 'soldier' and state.soldier_companion is not None:
+                state.soldier_companion.perform_dash()
+        elif key == 'gamepad right shoulder':
+            if self.is_teleporting:
+                return
+            if state.control_mode == 'drone':
+                self.start_drone_rocket_barrage()
+            elif state.control_mode == 'soldier' and state.soldier_companion is not None:
+                state.soldier_companion.start_special_attack()
+            elif self.has_grenade and self.grenade_cooldown <= 0:
+                self.throw_grenade()
+        elif key == 'gamepad left shoulder':
+            if state.control_mode == 'archer':
+                self.start_rapid_fire()
+            elif state.control_mode == 'drone':
+                self.start_drone_orb_ult()
         elif key == '/':
             self.spawn_point = (0, 1, 0)
             self.hub_regen_enabled = False

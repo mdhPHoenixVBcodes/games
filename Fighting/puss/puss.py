@@ -4078,8 +4078,8 @@ _ring_of_fire_target    = None          # target locked in the 1v1
 _ring_of_fire_entities  = []            # all 3D flame quads, decals, and embers
 _ring_of_fire_embers    = []            # floating spark particle definitions
 
-# Death Ultimate Audio (assets/deathult.mp3 or deathult.weba)
-_deathult_audio         = _safe_load_audio('assets/deathult.mp3') or _safe_load_audio('deathult.weba')
+# Death Ultimate Audio (deathult.ogg or deathult.weba)
+_deathult_audio         = _safe_load_audio('deathult.ogg') or _safe_load_audio('deathult.weba')
 _ult_bgm_paused         = False
 _ult_audio_remaining    = 0.0
 
@@ -4121,7 +4121,7 @@ def cast_death_ult():
     _ring_of_fire_active = True
     _ring_of_fire_remaining = _RING_OF_FIRE_DURATION
 
-    # Play Death's ultimate audio (deathult.mp3)
+    # Play Death's ultimate audio (deathult.ogg)
     audio_dur = getattr(_deathult_audio, 'length', 0)
     _ult_audio_remaining = audio_dur if (audio_dur and audio_dur > 1.0) else 10.0
 
@@ -4137,7 +4137,7 @@ def cast_death_ult():
             _deathult_audio.stop(destroy=False)
             _deathult_audio.play()
     except Exception as _e:
-        print(f'[audio] Could not play deathult.mp3: {_e}')
+        print(f'[audio] Could not play deathult.ogg: {_e}')
 
     # Identify duel target (closest active bot or multiplayer remote player)
     closest_enemy = None
