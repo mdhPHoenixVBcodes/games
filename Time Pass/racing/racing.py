@@ -218,16 +218,16 @@ shop_ui_elements = []
 
 
 PART_DATA = {
-    1: {'name': 'Base Block', 'color': color.white, 'weight': 5, 'inventory': 10, 'model': 'cube', 'scale': (1, 1, 1), 'rot': (0, 0, 0)},
-    2: {'name': 'Wheel', 'color': color.white, 'weight': 4, 'inventory': 4, 'model': 'racing_tire.obj', 'scale': (1, 1, 1), 'rot': (90, 0, 0)}, 
-    3: {'name': 'Suspension', 'color': color.white, 'weight': 3, 'inventory': 4, 'model': 'suspension.obj', 'scale': (1, 1, 1), 'rot': (0, 0, 0)}, 
-    4: {'name': 'Engine', 'color': color.white, 'weight': 15, 'inventory': 1, 'model': 'v8_engine.obj', 'scale': (0.9, 0.9, 0.9), 'rot': (0, 0, 0), 'pos': (3, -20, 0) },
-    5: {'name': 'Driver Seat', 'color': color.white, 'weight': 4, 'inventory': 1, 'model': 'driver_seat.obj', 'scale': (1, 1, 1), 'rot': (0, 0, 0), 'pos': (-19, -40, 0)}, 
-    6: {'name': 'Fuel Tank', 'color': color.white, 'weight': 10, 'inventory': 2, 'model': 'fuel_tank.obj', 'scale': (1, 1, 1), 'rot': (0, 0, 0)},
-    7: {'name': 'Thruster', 'color': color.white, 'weight': 6, 'inventory': 0, 'model': 'thruster.obj', 'scale': (1, 1, 1), 'rot': (0, 0, 0)},
-    8: {'name': 'Scaffolding', 'color': color.gray, 'weight': 0.1, 'inventory': 50, 'model': 'cube', 'scale': (1, 1, 1), 'rot': (0, 0, 0)},
-    9: {'name': 'Aerodynamic Wing', 'color': color.white, 'weight': 2, 'inventory': 4, 'model': 'wing_end.obj', 'scale': (1, 1, 1), 'rot': (0, 0, 0)},
-    8: {'name': 'Aerodynamic Wing Middle', 'color': color.white, 'weight': 2, 'inventory': 0, 'model': 'wing_middle.obj', 'scale': (1, 1, 1), 'rot': (0, 0, 0)}
+    1: {'name': 'Base Block', 'color': color.white, 'weight': 5, 'inventory': 10, 'model': 'cube', 'scale': (1, 1, 1), 'offset': (0, 0, 0), 'rot': (0, 0, 0)},
+    2: {'name': 'Wheel', 'color': color.white, 'weight': 4, 'inventory': 4, 'model': 'racing_tire.obj', 'scale': (0.97, 0.97, 0.97), 'offset': (0, 0, 0), 'rot': (0, 0, 0)},
+    3: {'name': 'Suspension', 'color': color.white, 'weight': 3, 'inventory': 4, 'model': 'suspension.obj', 'scale': (1.35, 1.35, 0.99), 'offset': (-0.028, -0.027, 0), 'rot': (0, 0, 0)},
+    4: {'name': 'Engine', 'color': color.white, 'weight': 15, 'inventory': 1, 'model': 'v8_engine.obj', 'scale': (0.43, 0.43, 0.43), 'offset': (0, -0.35, -0.029), 'rot': (0, 0, 0)},
+    5: {'name': 'Driver Seat', 'color': color.white, 'weight': 4, 'inventory': 1, 'model': 'driver_seat.obj', 'scale': (1, 1, 1), 'offset': (0, -0.452, -0.035), 'rot': (0, 0, 0)},
+    6: {'name': 'Fuel Tank', 'color': color.white, 'weight': 10, 'inventory': 2, 'model': 'fuel_tank.obj', 'scale': (0.745, 0.745, 0.745), 'offset': (0, -0.297, 0), 'rot': (0, 0, 0)},
+    7: {'name': 'Thruster', 'color': color.white, 'weight': 6, 'inventory': 0, 'model': 'thruster.obj', 'scale': (1, 1, 1), 'offset': (0, 0, -0.01), 'rot': (0, 0, 0)},
+    8: {'name': 'Scaffolding', 'color': color.gray, 'weight': 0.1, 'inventory': 50, 'model': 'cube', 'scale': (1, 1, 1), 'offset': (0, 0, 0), 'rot': (0, 0, 0)},
+    9: {'name': 'Wing', 'color': color.white, 'weight': 2, 'inventory': 4, 'model': 'wing_end.obj', 'scale': (0.757, 1, 0.717), 'offset': (-0.5, -0.02, -0.321), 'rot': (0, 0, 0)},
+    10: {'name': 'Wing Mid', 'color': color.white, 'weight': 2, 'inventory': 0, 'model': 'wing_middle.obj', 'scale': (1, 1, 0.717), 'offset': (-0.5, -0.02, -0.464), 'rot': (0, 0, 0)}
 }
 
 garage_centers = [
@@ -492,13 +492,13 @@ for i in range(dot_count):
     t = i / (dot_count - 1)
     angle_deg = lerp(speedo_min_angle, speedo_max_angle, t)
     angle_rad = math.radians(angle_deg + 90)
-    dot_r = speedo_radius * 0.42
+    dot_r = speedo_radius * 3
     is_major = (i % 2 == 0)
     is_redline = (i >= dot_count - 2)
     dot = Entity(
         parent=speedo_bg,
         model=Circle(resolution=12),
-        scale=0.075 if is_major else 0.045,
+        scale=0.045 if is_major else 0.025,
         position=(math.cos(angle_rad) * dot_r, math.sin(angle_rad) * dot_r, -0.01),
         color=color.red if is_redline else color.white
     )
@@ -607,6 +607,8 @@ def update_hotbar_ui():
         
     ui_string = f"PLAYER: {display_name}\nHOTBAR:\n"
     for key, data in PART_DATA.items():
+        if key == 10:
+            continue
         if key == 7 and not unlimited_parts:
             continue
         prefix = "> " if key == selected_block_type else "  "
@@ -630,7 +632,8 @@ def get_nearest_garage(pos):
 
 vehicle_parent = Entity(position=(0,0,0))
 
-hologram = Entity(model='cube', color=color.white, alpha=0.5, collider=None, add_to_scene_entities=False, texture='white_cube')
+hologram = Entity(collider=None, add_to_scene_entities=False)
+hologram_visual = Entity(parent=hologram, model='cube', color=color.white, alpha=0.5, collider=None, texture='white_cube', add_to_scene_entities=False)
 
 def send_net_msg(msg_type, data):
     if is_multiplayer and client_socket:
@@ -671,8 +674,7 @@ def connect_to_lan():
 def get_build_pos_rot():
     snapped_rot_y = round(player.rotation_y / 90) * 90
     custom_rotation = (0, snapped_rot_y, 0)
-    local_scale = PART_DATA[selected_block_type]['scale']
-    part_height = local_scale[1] / 2
+    part_height = 0.5  # All vehicle parts occupy a standard 1x1x1 grid cell
 
     if mouse.hovered_entity:
         target = mouse.hovered_entity
@@ -698,16 +700,45 @@ def get_build_pos_rot():
     is_valid = in_build_zone(build_pos) and distance(build_pos, player.position) > 0.8 and (unlimited_parts or PART_DATA[selected_block_type]['inventory'] > 0)
     return build_pos, custom_rotation, is_valid
 
+def get_wing_extend_dir(part):
+    d = Vec3(round(part.right.x), round(part.right.y), round(part.right.z))
+    return d if d.length() > 0 else Vec3(1, 0, 0)
+
+def morph_wing_part(part, new_id):
+    pos = part.world_position
+    data = PART_DATA[new_id]
+    part.part_id = new_id
+    part.weight = data['weight']
+    part.visual.model = data['model']
+    part.visual.scale = data['scale']
+    part.visual.position = data.get('offset', (0, 0, 0))
+    part.visual.color = data['color']
+    part.visual.texture = 'white_cube' if data['model'] == 'cube' else None
+    pos_list = [round(pos.x, 2), round(pos.y, 2), round(pos.z, 2)]
+    rot_list = [part.rotation_x, part.rotation_y, part.rotation_z]
+    send_net_msg("break", {"pos": pos_list})
+    send_net_msg("place", {"pos": pos_list, "rot": rot_list, "part_id": new_id})
+
 class VehiclePart(Entity):
     def __init__(self, position=(0,0,0), part_id=1, custom_rot=(0,0,0), local_build=True):
+        data = PART_DATA[part_id]
+        model_name = data['model']
         super().__init__(
-            parent=scene, position=position, model=PART_DATA[part_id]['model'],
-            scale=PART_DATA[part_id]['scale'], rotation=custom_rot, origin_y=0,
-            color=PART_DATA[part_id]['color'], collider='box',
-            texture='white_cube'
+            parent=scene, position=position, scale=(1, 1, 1), rotation=custom_rot, origin_y=0
+        )
+        self.collider = BoxCollider(self, center=Vec3(0, 0, 0), size=Vec3(1, 1, 1))
+        self.visual = Entity(
+            parent=self,
+            model=model_name,
+            position=data.get('offset', (0, 0, 0)),
+            scale=data['scale'],
+            color=data['color'],
+            texture='white_cube' if model_name == 'cube' else None,
+            collider=None
         )
         self.part_id = part_id
-        self.weight = PART_DATA[part_id]['weight']
+        self.weight = data['weight']
+        self.rel_pos = Vec3(0, 0, 0)
         
         if local_build:
             car_parts.append(self)
@@ -725,14 +756,14 @@ def input(key):
 
     if key.isdigit() and int(key) in PART_DATA:
         val = int(key)
-        if val == 7 and not unlimited_parts:
-            return  # Hide thrusters outside of Unlimited Mode
+        if val == 10 or (val == 7 and not unlimited_parts):
+            return  # Hide Wing Mid and thrusters outside of Unlimited Mode
         selected_block_type = val
         warning_text.text = ""  # Clear any active inventory warning on tool switch
         update_hotbar_ui()
 
     if key in ('gamepad left shoulder', 'gamepad right shoulder'):
-        available_parts = [part_id for part_id in PART_DATA if part_id != 7 or unlimited_parts]
+        available_parts = [part_id for part_id in PART_DATA if part_id != 10 and (part_id != 7 or unlimited_parts)]
         if available_parts:
             current_index = available_parts.index(selected_block_type) if selected_block_type in available_parts else 0
             direction = 1 if key == 'gamepad right shoulder' else -1
@@ -772,6 +803,40 @@ def input(key):
                 return 
 
         if key == 'gamepad lt place' or (key == 'right mouse down' and mouse.hovered_entity):
+            hit = mouse.hovered_entity
+            # Smart Wing Chaining: extending an existing Wing End (9) turns it into Wing Mid (10) + spawns new Wing End (9)
+            if selected_block_type == 9 and isinstance(hit, VehiclePart) and hit.part_id == 9:
+                if not unlimited_parts and PART_DATA[9]['inventory'] <= 0:
+                    warning_text.text = f"OUT OF {PART_DATA[9]['name'].upper()}!"
+                    return
+                extend_dir = get_wing_extend_dir(hit)
+                new_end_pos = Vec3(
+                    round(hit.x + extend_dir.x, 2),
+                    round(hit.y + extend_dir.y, 2),
+                    round(hit.z + extend_dir.z, 2)
+                )
+                if not in_build_zone(new_end_pos):
+                    warning_text.text = "CANNOT BUILD OUTSIDE GARAGE!"
+                    return
+                if not any(distance(p.position, new_end_pos) < 0.1 for p in car_parts):
+                    morph_wing_part(hit, 10)
+                    VehiclePart(
+                        position=new_end_pos,
+                        part_id=9,
+                        custom_rot=(hit.rotation_x, hit.rotation_y, hit.rotation_z),
+                        local_build=True
+                    )
+                    if not unlimited_parts:
+                        PART_DATA[9]['inventory'] -= 1
+                    update_hotbar_ui()
+                    warning_text.text = ""
+                    send_net_msg("place", {
+                        "pos": [new_end_pos.x, new_end_pos.y, new_end_pos.z],
+                        "rot": [hit.rotation_x, hit.rotation_y, hit.rotation_z],
+                        "part_id": 9
+                    })
+                return
+
             build_pos, custom_rotation, is_valid = get_build_pos_rot()
             if build_pos:
                 if not unlimited_parts and PART_DATA[selected_block_type]['inventory'] <= 0:
@@ -792,20 +857,31 @@ def input(key):
                 break_ray = raycast(camera.world_position, camera.forward, distance=500)
                 if break_ray.hit:
                     break_target = break_ray.entity
-            if hasattr(break_target, 'part_id'):
-                pos = break_target.position
-                coord_key = (round(pos.x,2), round(pos.y,2), round(pos.z,2))
+            if isinstance(break_target, VehiclePart) or hasattr(break_target, 'part_id'):
+                removed_id = break_target.part_id
+                removed_pos = Vec3(break_target.position)
+                extend_dir = get_wing_extend_dir(break_target) if removed_id == 9 else None
+                coord_key = (round(removed_pos.x, 2), round(removed_pos.y, 2), round(removed_pos.z, 2))
                 
-                send_net_msg("break", {"pos": [pos.x, pos.y, pos.z]})
+                send_net_msg("break", {"pos": [removed_pos.x, removed_pos.y, removed_pos.z]})
                 if break_target in car_parts:
                     car_parts.remove(break_target)
-                    # Return broken block back to the user's inventory
-                    part_id = break_target.part_id
+                    # Always refund Wing Mid (10) back as Wing End (9)
+                    refund_id = 9 if removed_id in (9, 10) else removed_id
                     if not unlimited_parts:
-                        PART_DATA[part_id]['inventory'] += 1
+                        PART_DATA[refund_id]['inventory'] += 1
+                    destroy(break_target)
+                    # Smart Wing Retraction: convert adjacent Wing Mid (10) back into Wing End (9)
+                    if removed_id == 9 and extend_dir is not None:
+                        prev_pos = removed_pos - extend_dir
+                        for p in car_parts:
+                            if p.part_id == 10 and distance(p.position, prev_pos) < 0.1:
+                                morph_wing_part(p, 9)
+                                break
                     update_hotbar_ui()
                     warning_text.text = ""  # Clear any active inventory warning
-                destroy(break_target)
+                else:
+                    destroy(break_target)
                 if coord_key in remote_blocks: del remote_blocks[coord_key]
 
     if (key == 'e' or key == 'gamepad b') and is_driving:
@@ -862,6 +938,7 @@ def enter_vehicle(seat_entity):
     
     for part in car_parts:
         part.world_parent = vehicle_parent
+        part.rel_pos = Vec3(part.position)
 
     send_net_msg("drive_start", {"blocks": block_positions})
 
@@ -884,6 +961,8 @@ def exit_vehicle():
         vehicle_parent.position = Vec3(nearest.x, 5, nearest.z) 
     
     for part in car_parts:
+        if part.part_id == 4:
+            part.visual.y = PART_DATA[4]['offset'][1]
         part.world_parent = scene
         
     camera.parent = player.camera_pivot
@@ -1184,15 +1263,38 @@ def update():
         player.position = (nearest.x, 2, nearest.z - 10)
 
     if not is_driving and mouse.locked:
-        hologram.enabled = True
-        hologram.model = PART_DATA[selected_block_type]['model']
-        hologram.scale = PART_DATA[selected_block_type]['scale']
-        build_pos, custom_rotation, is_valid = get_build_pos_rot()
-        if build_pos:
-            hologram.position = build_pos; hologram.rotation = custom_rotation
-            hologram.color = PART_DATA[selected_block_type]['color'] if is_valid else color.red
-            hologram.alpha = 0.5
-        else: hologram.enabled = False
+        hit = mouse.hovered_entity
+        data = PART_DATA[selected_block_type]
+        model_name = data['model']
+        hologram_visual.model = model_name
+        hologram_visual.scale = data['scale']
+        hologram_visual.position = data.get('offset', (0, 0, 0))
+        hologram_visual.texture = 'white_cube' if model_name == 'cube' else None
+
+        if selected_block_type == 9 and isinstance(hit, VehiclePart) and hit.part_id == 9:
+            extend_dir = get_wing_extend_dir(hit)
+            target_pos = Vec3(
+                round(hit.x + extend_dir.x, 2),
+                round(hit.y + extend_dir.y, 2),
+                round(hit.z + extend_dir.z, 2)
+            )
+            if not any(distance(p.position, target_pos) < 0.1 for p in car_parts):
+                can_place = in_build_zone(target_pos) and (unlimited_parts or PART_DATA[9]['inventory'] > 0)
+                hologram.enabled = True
+                hologram.position = target_pos
+                hologram.rotation = hit.rotation
+                hologram_visual.color = PART_DATA[9]['color'] if can_place else color.red
+                hologram_visual.alpha = 0.5
+            else:
+                hologram.enabled = False
+        else:
+            hologram.enabled = True
+            build_pos, custom_rotation, is_valid = get_build_pos_rot()
+            if build_pos:
+                hologram.position = build_pos; hologram.rotation = custom_rotation
+                hologram_visual.color = data['color'] if is_valid else color.red
+                hologram_visual.alpha = 0.5
+            else: hologram.enabled = False
     else:
         hologram.enabled = False
         speedo_bg.enabled = False
@@ -1216,18 +1318,26 @@ def update():
         # Suspension count: each suspension part improves braking and drift stability
         suspension_count = sum(1 for part in car_parts if part.part_id == 3)
         suspension_boost = 1.0 + suspension_count * 0.25  # 25% braking boost per suspension
+        wing_count = sum(1 for part in car_parts if part.part_id in (9, 10))
+        wing_grip_boost = 1.0 + wing_count * 0.12
         is_ctrl_held = held_keys['left control'] or held_keys['control'] or held_keys['gamepad x']
         
-        # Update thruster colors depending on activation
+        # Update thruster colors depending on activation, spin wheels, and vibrate V8 engines
         for part in car_parts:
             if part.part_id == 7:
                 if is_ctrl_held:
-                    part.color = color.orange
-                    part.scale = Vec3(0.9, 0.9, 0.9) if time.time() % 0.2 > 0.1 else Vec3(0.8, 0.8, 0.8)
+                    part.visual.color = color.orange
+                    part.visual.scale = Vec3(1.08, 1.08, 1.08) if time.time() % 0.2 > 0.1 else Vec3(0.95, 0.95, 0.95)
                 else:
-                    part.color = color.white
-                    part.scale = Vec3(0.8, 0.8, 0.8)
+                    part.visual.color = PART_DATA[7]['color']
+                    part.visual.scale = Vec3(*PART_DATA[7]['scale'])
+            elif part.part_id == 2:  # Spin tires proportional to forward/reverse speed
+                part.visual.rotation_x += current_speed * 45 * time.dt
+            elif part.part_id == 4:  # Subtle V8 engine vibration scaled by speed/throttle
+                rpm_shake = 0.003 + abs(current_speed) * 0.0004
+                part.visual.y = PART_DATA[4]['offset'][1] + math.sin(time.time() * 50) * rpm_shake
 
+        is_grounded = False
         ray = raycast(vehicle_parent.world_position + Vec3(0, 1, 0), Vec3(0, -1, 0), ignore=car_parts, distance=200)
         if ray.hit:
             target_seat_y = ray.world_point.y - lowest_y_offset 
@@ -1243,9 +1353,11 @@ def update():
                 vehicle_parent.y += vehicle_y_velocity * time.dt
             else:
                 # We are on the ground!
+                is_grounded = True
                 if is_ctrl_held and bottom_thrusters > 0:
                     vehicle_y_velocity = bottom_thrusters * 15.0  # Launch off the ground!
                     vehicle_parent.y += vehicle_y_velocity * time.dt
+                    is_grounded = False
                 else:
                     vehicle_parent.y = target_seat_y
                     vehicle_y_velocity = 0
@@ -1259,6 +1371,10 @@ def update():
             
             vehicle_y_velocity = clamp(vehicle_y_velocity, -50.0, bottom_thrusters * 25.0 if bottom_thrusters > 0 else 50.0)
             vehicle_parent.y += vehicle_y_velocity * time.dt
+
+        # Wings reduce fall speed (gliding) when airborne
+        if wing_count > 0 and not is_grounded:
+            vehicle_y_velocity += min(wing_count * 1.2, 8.0) * abs(current_speed) * 0.02 * time.dt
 
         # Input and Fuel Management
         temp_max_speed = max_speed
@@ -1321,11 +1437,11 @@ def update():
         gp_steer_check = abs(held_keys.get('gamepad left stick x', 0)) > 0.15
         is_turning = held_keys['a'] or held_keys['d'] or gp_steer_check
         if is_drifting and is_turning:
-            drift_factor = 0.8 * (1.0 + suspension_count * 0.5)
+            drift_factor = 0.8 * (1.0 + suspension_count * 0.5) * wing_grip_boost
         elif is_turning:
-            drift_factor = 1.8 * (1.0 + suspension_count * 0.3)
+            drift_factor = 1.8 * (1.0 + suspension_count * 0.3) * wing_grip_boost
         else:
-            drift_factor = 5.5 * (1.0 + suspension_count * 0.1)
+            drift_factor = 5.5 * (1.0 + suspension_count * 0.1) * wing_grip_boost
         car_velocity = lerp(car_velocity, target_velocity, time.dt * drift_factor)
         vehicle_parent.position += car_velocity * time.dt
                 
